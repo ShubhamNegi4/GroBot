@@ -132,6 +132,19 @@ function getReviewBadgeClass(status) {
   return 'badge-neutral';
 }
 
+function FaultNotice({ event }) {
+  if (!event.suppressed_by_fault) return null;
+  return (
+    <span style={{
+      display: 'inline-block', margin: '4px 0', padding: '3px 8px',
+      borderRadius: '6px', color: '#78350f', background: '#fef3c7',
+      fontSize: '12px', fontWeight: 700, whiteSpace: 'normal',
+    }}>
+      Device fault · Review photo
+    </span>
+  );
+}
+
 export default function ShopkeeperPortal() {
   const {
     user,
@@ -194,13 +207,16 @@ export default function ShopkeeperPortal() {
     [events, currentShop.shop_id]
   );
 
-  // Exclude faulty-period observations from verified active sightings while keeping historical records
-  const verifiedPestSightings = useMemo(
-    () =>
-      shopAllEvents.filter(
-        (e) => e.status === 'PEST_DETECTED' && !e.suppressed_by_fault
-      ),
+  // Preserve captured evidence for review, even during an open device fault.
+  const historySightings = useMemo(
+    () => shopAllEvents.filter((ev) => ev.status === 'PEST_DETECTED'),
     [shopAllEvents]
+  );
+
+  // Fault flags still exclude these observations from the overview and charts.
+  const verifiedPestSightings = useMemo(
+    () => historySightings.filter((ev) => !ev.suppressed_by_fault),
+    [historySightings]
   );
 
   // Separate No-Pest records so they are never mixed into Pest Sightings
@@ -218,10 +234,10 @@ export default function ShopkeeperPortal() {
 
   const needsCheckingCount = useMemo(
     () =>
-      headerFilteredPestSightings.filter(
+      historySightings.filter(
         (e) => e.review_status === 'New' || e.review_status === 'To Check'
       ).length,
-    [headerFilteredPestSightings]
+    [historySightings]
   );
 
   const activeShopFaults = useMemo(
@@ -327,7 +343,7 @@ export default function ShopkeeperPortal() {
 
   const availableStoreAreas = useMemo(() => {
     const extras = new Set();
-    verifiedPestSightings.forEach((ev) => {
+    historySightings.forEach((ev) => {
       if (
         ev.normalized_area &&
         ev.normalized_area !== 'camera_patrol' &&
@@ -337,18 +353,18 @@ export default function ShopkeeperPortal() {
       }
     });
     return [...CONFIGURED_STORE_AREAS, ...Array.from(extras).sort()];
-  }, [verifiedPestSightings]);
+  }, [historySightings]);
 
-  // Common date-scoped sightings for Sighting History (excludes faulty-period & no-pest)
+  // Review history respects date filters independently of chart eligibility.
   const historyDateScopedEvents = useMemo(
     () =>
       filterByPeriod(
-        verifiedPestSightings,
+        historySightings,
         historyDateFilter,
         anchorMs,
         historyCustomRange
       ),
-    [verifiedPestSightings, historyDateFilter, anchorMs, historyCustomRange]
+    [historySightings, historyDateFilter, anchorMs, historyCustomRange]
   );
 
   // Scoped events before status filter (used by Inspection Progress bar & table filtering)
@@ -369,7 +385,7 @@ export default function ShopkeeperPortal() {
   const historyDoughnutEvents = useMemo(
     () =>
       historyDateScopedEvents.filter((ev) => {
-        if (ev.review_status === 'Incorrect Detection') return false;
+        if (ev.suppressed_by_fault || ev.review_status === 'Incorrect Detection') return false;
         if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
         if (historyHourFilter !== null && getIstHour(ev.observed_at) !== historyHourFilter) {
           return false;
@@ -388,7 +404,7 @@ export default function ShopkeeperPortal() {
   const historyHourlyEvents = useMemo(
     () =>
       historyDateScopedEvents.filter((ev) => {
-        if (ev.review_status === 'Incorrect Detection') return false;
+        if (ev.suppressed_by_fault || ev.review_status === 'Incorrect Detection') return false;
         if (historyPestFilter !== 'ALL' && ev.pest_type !== historyPestFilter) return false;
         if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
         if (historyStatusFilter === 'NEEDS_CHECK') {
@@ -1200,7 +1216,7 @@ export default function ShopkeeperPortal() {
                 Sighting History ({filteredSightingHistory.length})
               </h2>
               <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '2px 0 0' }}>
-                See which pests were spotted, peak hours in your store, and sightings waiting for your review
+                Review detected pests here. Sightings flagged for a device fault are excluded from pest charts.
               </p>
             </div>
             <button
@@ -1864,12 +1880,12 @@ export default function ShopkeeperPortal() {
                   No pest sightings found for the selected filters
                 </div>
                 <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '6px 0 14px' }}>
-                  {historyDateFilter === '7' && verifiedPestSightings.length > 0
+                  {historyDateFilter === '7' && historySightings.length > 0
                     ? 'There are no records in the Last 7 Days for this selection. You can switch to All Time or clear filters.'
                     : 'Try expanding the Time Period or clearing active filters.'}
                 </p>
                 <div style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {historyDateFilter !== 'all' && verifiedPestSightings.length > 0 && (
+                  {historyDateFilter !== 'all' && historySightings.length > 0 && (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -1920,6 +1936,7 @@ export default function ShopkeeperPortal() {
                             <span style={{ fontWeight: 700 }}>
                               {sp.emoji} {sp.label}
                             </span>
+                            {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
                             {ev.is_test_record && (
                               <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
                                 Test
@@ -1987,6 +2004,7 @@ export default function ShopkeeperPortal() {
                       className="photo-view-card"
                     >
                       <NightVisionSnapshot event={ev} compact showProvenance />
+                      <FaultNotice event={ev} />
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {sp.emoji} {sp.label}
@@ -2180,6 +2198,15 @@ export default function ShopkeeperPortal() {
               </button>
             </div>
 
+            <div className="card-desc" style={{ marginBottom: '8px' }}>
+              {selectedEvent.event_id} · {selectedEvent.detection_mode}
+              {selectedEvent.suppressed_by_fault && (
+                <div>
+                  <FaultNotice event={selectedEvent} /> An open device fault overlaps this capture.
+                  Review the image before relying on the detection.
+                </div>
+              )}
+            </div>
             <NightVisionSnapshot event={selectedEvent} showProvenance />
 
             <div
