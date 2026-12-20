@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { SHOP_DIRECTORY, STORE_MONITORING_UNITS } from '../data/mockGrobotData';
 import {
   fetchAllCloudData,
+  fetchAdminData,
   fetchShopImages,
   fetchMongoBootstrap,
   fetchMongoState,
@@ -218,6 +219,7 @@ export function GrobotProvider({ children }) {
     async ({ shopId = null, days = 'all', forceRefresh = false } = {}) => {
       const viewer = viewerRef.current;
       if (!viewer || !getStoredAuthToken()) return;
+      if (viewer.role === 'admin') shopId = null;
       if (viewer.role === 'shopkeeper') {
         if (!viewer.shopId) return;
         shopId = viewer.shopId;
@@ -226,7 +228,9 @@ export function GrobotProvider({ children }) {
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
         const [awsBundle, mongoState, cfgRes] = await Promise.all([
-          fetchAllCloudData({ shopId, days, forceRefresh, technician: viewer.role==='technician' }).catch((err) => ({
+          viewer.role === 'admin'
+            ? fetchAdminData(SHOP_DIRECTORY.map(s => s.shop_id), forceRefresh)
+            : fetchAllCloudData({ shopId, days, forceRefresh, technician: viewer.role==='technician' }).catch((err) => ({
             shops: [],
             summary: null,
             globalDiagnostics: null,
@@ -258,6 +262,9 @@ export function GrobotProvider({ children }) {
           throw new Error('Cloud records unavailable. Please refresh.');
         }
 
+        if (viewer.role === 'admin' && (!mongoBoot?.ok || !mongoBoot?.connected)) {
+          throw new Error('Unable to verify review and ticket status.');
+        }
         const activeConfig = cfgRes?.ok ? cfgRes : workflowConfig;
         if (cfgRes?.ok) {
           setWorkflowConfig(cfgRes);
@@ -371,7 +378,7 @@ export function GrobotProvider({ children }) {
             confirmedTotal: byShop[meta.shop_id] ?? shopEventsSubset.length,
             pirCount,
             patrolCount: camCount,
-            lastHeartbeat: 'Synced',
+            lastHeartbeat: bundle.missingShops?.includes(meta.shop_id) ? null : 'Synced',
             devices: buildDeviceListForShop(meta.shop_id, bundle.deviceHealth, mappedFaults),
           };
         });
@@ -424,7 +431,7 @@ export function GrobotProvider({ children }) {
           };
         });
 
-        if (viewer.role === 'admin' && primaryReady && mongoConnected && mappedEvents.length > 0) {
+        if (viewer.role === 'admin' && primaryReady && !bundle.missingShops?.length && mongoConnected && mappedEvents.length > 0) {
           syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
         }
 
@@ -478,6 +485,7 @@ export function GrobotProvider({ children }) {
           loading: false,
           hasLoadedOnce: true,
           archived: !primaryReady,
+          missingShops: bundle.missingShops || [],
           partial: primaryReady && (bundle.warnings.length > 0 || !mongoConnected),
           error: null,
           lastSyncedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),

@@ -313,3 +313,72 @@ export async function notifyTechnicianFaults({ faults, trigger = 'auto' }) {
   });
   return res.json();
 }
+
+// Use shop-scoped AWS feeds for administrators as well as shopkeepers.
+// Keep a failed history separate from a successful result with zero sightings.
+export async function fetchAdminData(shopIds, forceRefresh = false) {
+  const suffix = forceRefresh ? '&nocache=1' : '';
+  const token = getStoredAuthToken();
+  const perStore = await runWithConcurrency(shopIds.map(id => async () => {
+    const query = '?shop_id=' + encodeURIComponent(id) + '&limit=100';
+    async function read(route, firstPageOnly = false) {
+      const rows = [];
+      const seen = new Set();
+      let offset = 0, total;
+      while (true) {
+        if (!token || token !== getStoredAuthToken()) throw Error('Session changed');
+        const page = await cloudFetchJson('/' + route + query + '&offset=' + offset + suffix);
+        if (page?.ok === false || !Array.isArray(page?.items)) throw Error('Invalid ' + route + ' response');
+        if (page.total != null) {
+          const count = Number(page.total);
+          if (!Number.isSafeInteger(count) || count < 0 || (total != null && total !== count)) {
+            throw Error('Inconsistent ' + route + ' total');
+          }
+          total = count;
+        }
+        for (const row of page.items) {
+          if (row.shop_id ? row.shop_id !== id : !row.event_id?.startsWith(id + '-F')) {
+            throw Error('Unexpected shop');
+          }
+          if (route === 'events' || route === 'images') {
+            if (!row.event_id?.startsWith(id + '-F') || seen.has(row.event_id)) throw Error('Invalid event ID');
+            seen.add(row.event_id);
+          }
+          rows.push({ ...row, shop_id: id });
+        }
+        if (firstPageOnly) return rows; // Older images load when inspected.
+        if (page.next_offset == null || rows.length === total) break;
+        const next = Number(page.next_offset);
+        if (!page.items.length || !Number.isSafeInteger(next) || next !== rows.length || next <= offset) {
+          throw Error('Incomplete ' + route + ' page');
+        }
+        offset = next;
+      }
+      if (total != null && rows.length !== total) throw Error('Incomplete ' + route + ' history');
+      return rows;
+    }
+
+    const events = await read('events');
+    const warnings = [];
+    async function optional(route) {
+      try { return await read(route, route === 'images'); }
+      catch { warnings.push(id + ' ' + route); return []; }
+    }
+    const faults = await optional('faults');
+    const deviceHealth = await optional('device-health');
+    const images = events.length ? await optional('images') : [];
+    return { events, faults, deviceHealth, images, warnings };
+  }), 3);
+
+  const missingShops = shopIds.filter((_, i) => perStore[i].status !== 'fulfilled');
+  const loaded = perStore.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!loaded.length) throw Error('No shop histories available');
+  const events = loaded.flatMap(r => r.events).sort((a,b) => Date.parse(b.observed_at) - Date.parse(a.observed_at));
+  return {
+    shops: shopIds, missingShops, eventsLoaded: true, events, eventsTotal: events.length,
+    faults: loaded.flatMap(r => r.faults),
+    deviceHealth: loaded.flatMap(r => r.deviceHealth),
+    images: loaded.flatMap(r => r.images),
+    warnings: [...missingShops, ...loaded.flatMap(r => r.warnings)],
+  };
+}

@@ -50,13 +50,20 @@ export default function AdminPortal() {
   const chartEvents = useMemo(() => events.filter(isChartSighting), [events]);
   const totalConfirmed = chartEvents.length;
   const openTickets = tickets.filter((t) => t.status !== 'Resolved & Verified');
-  const healthyShops = shops.filter((s) => s.devices.every((d) => d.status === 'Healthy')).length;
+  const ready = cloudState.hasLoadedOnce;
+  const missing = cloudState.missingShops || [];
+  const status = cloudState.error ? 'Sync failed' : cloudState.loading ? 'Syncing…'
+    : missing.length ? (shops.length - missing.length) + ' of ' + shops.length + ' stores loaded'
+    : cloudState.partial ? 'Partial sync' : 'Live AWS';
+  const faultsFor = shop => shop.devices.filter(d => !['Working', 'Status Unavailable'].includes(d.status));
+  const healthyShops = shops.filter(s => s.devices.length && s.devices.every(d => d.status === 'Working')).length;
+  const affected = shops.filter(s => faultsFor(s).length).length;
 
-  const shopBarData = useMemo(() => shops.map(s => {
+  const shopBarData = useMemo(() => shops.filter(s => !missing.includes(s.shop_id)).map(s => {
     const rows = chartEvents.filter(e => e.shop_id === s.shop_id);
     const pir = rows.filter(e => e.trigger_source === 'PIR').length;
     return { shop: s.shop_id, confirmed: rows.length, patrol: rows.length - pir, pir };
-  }), [shops, chartEvents]);
+  }), [shops, chartEvents, missing]);
 
   const speciesChartData = useMemo(() => Object.entries(PEST_META).map(([key, meta]) => {
     const rows = chartEvents.filter(e => e.pest_type === key);
@@ -109,8 +116,8 @@ export default function AdminPortal() {
         <Cloud size={13} />
         {CLOUD_CONFIG.region}
       </span>
-      <span className="badge badge-success">
-        DynamoDB: {totalConfirmed} Records
+      <span className={'badge ' + (status === 'Live AWS' ? 'badge-success' : 'badge-warning')}>
+        {status === 'Live AWS' ? totalConfirmed + ' confirmed sightings' : status}
       </span>
       <button
         type="button"
@@ -133,6 +140,9 @@ export default function AdminPortal() {
       subtitle={`Multi-store oversight across ${shops.length} retail nodes · S3: ${CLOUD_CONFIG.s3Bucket}`}
       topbarRight={topbarRight}
     >
+      {missing.length > 0 && <p role="status">Totals exclude {missing.join(', ')}. Use Sync AWS to retry.</p>}
+      {!ready && !cloudState.error && <p role="status">Loading store records…</p>}
+      {ready && <>
       {/* TAB 1: MULTI-STORE OVERVIEW */}
       {activeTab === 'overview' && (
         <>
@@ -145,7 +155,7 @@ export default function AdminPortal() {
                 </div>
               </div>
               <div className="kpi-value">{shops.length}</div>
-              <div className="kpi-foot">{healthyShops} healthy · {shops.length - healthyShops} needing attention</div>
+              <div className="kpi-foot">{healthyShops} healthy · {affected} need attention · {shops.length - healthyShops - affected} unverified</div>
             </div>
 
             <div className="kpi-card">
@@ -156,7 +166,7 @@ export default function AdminPortal() {
                 </div>
               </div>
               <div className="kpi-value">{totalConfirmed}</div>
-              <div className="kpi-foot">Live from DynamoDB ({events.length} events loaded)</div>
+              <div className="kpi-foot">From loaded stores ({events.length} events loaded)</div>
             </div>
 
             <div className="kpi-card">
@@ -168,7 +178,7 @@ export default function AdminPortal() {
               </div>
               <div className="kpi-value">{openTickets.length}</div>
               <div className="kpi-foot">
-                {openTickets.length > 0 ? `${openTickets[0].shop_id} (${openTickets[0].device_id})` : 'All units healthy'}
+                {openTickets.length > 0 ? `${openTickets[0].shop_id} (${openTickets[0].device_id})` : 'No open tickets'}
               </div>
             </div>
 
@@ -180,9 +190,9 @@ export default function AdminPortal() {
                 </div>
               </div>
               <div className="kpi-value" style={{ fontSize: '20px' }}>
-                Live AWS
+                {status}
               </div>
-              <div className="kpi-foot">Synced at {cloudState.lastSyncedAt || 'now'}</div>
+              <div className="kpi-foot">Last update {cloudState.lastSyncedAt} IST</div>
             </div>
           </div>
 
@@ -192,7 +202,7 @@ export default function AdminPortal() {
                 <div>
                   <div className="card-title">Confirmed Detections by Shop (Live DB)</div>
                   <div className="card-desc">
-                    Total {totalConfirmed} across {shops.length} shops
+                    Total {totalConfirmed} across {shopBarData.length} shops
                   </div>
                 </div>
               </div>
@@ -298,9 +308,9 @@ export default function AdminPortal() {
         <div className="card">
           <div className="card-header">
             <div>
-              <div className="card-title">Registered Grocery Stores &amp; Hardware Status</div>
+              <div className="card-title">Shop Management</div>
               <div className="card-desc">
-                Live shop totals &amp; equipment health status
+                Confirmed sightings and equipment status across all stores
               </div>
             </div>
           </div>
@@ -311,13 +321,15 @@ export default function AdminPortal() {
                   <th>Shop ID &amp; Name</th>
                   <th>Owner / Area</th>
                   <th>Confirmed Detections</th>
-                  <th>Last Sync</th>
+                  <th>Last Sync (IST)</th>
                   <th>Unit Health</th>
                 </tr>
               </thead>
               <tbody>
                 {shops.map((s) => {
-                  const faultedDevs = s.devices.filter((d) => d.status !== 'Healthy');
+                  const faultedDevs = faultsFor(s);
+                  const working = s.devices.filter(d => d.status === 'Working').length;
+                  const unavailable = missing.includes(s.shop_id);
                   return (
                     <tr key={s.shop_id}>
                       <td>
@@ -331,23 +343,22 @@ export default function AdminPortal() {
                         <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{s.area}</div>
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
-                        {shopBarData.find(row => row.shop === s.shop_id)?.confirmed ?? 0}
+                        {unavailable ? '—' : shopBarData.find(row => row.shop === s.shop_id)?.confirmed ?? 0}
                       </td>
                       <td className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {s.lastHeartbeat}
+                        {unavailable ? 'Retry sync' : cloudState.lastSyncedAt}
                       </td>
                       <td>
-                        {faultedDevs.length === 0 ? (
-                          <span className="badge badge-success">
-                            <CheckCircle2 size={13} />
-                            All 5 Units Healthy
-                          </span>
-                        ) : (
-                          <span className="badge badge-danger">
+                        {faultedDevs.length > 0 ? (
+                          <span className="badge badge-danger" style={{whiteSpace:'normal'}}>
                             <AlertTriangle size={13} />
-                            {faultedDevs.map((d) => `${d.id}: ${d.status}`).join(', ')}
+                            {faultedDevs.map(d => d.id + ' · ' + d.status).join(', ')}
                           </span>
-                        )}
+                        ) : unavailable ? <span className="badge badge-warning">Sync unavailable</span>
+                          : !working ? <span className="badge badge-neutral">No device reports</span>
+                          : working === s.devices.length ? <span className="badge badge-success">
+                              <CheckCircle2 size={13} /> All {working} units working</span>
+                          : <span className="badge badge-info">{working} working · {s.devices.length - working} unreported</span>}
                       </td>
                     </tr>
                   );
@@ -445,7 +456,7 @@ export default function AdminPortal() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredEvents.slice(0, 80).map((ev) => {
+                  {filteredEvents.map((ev) => {
                     const sp = ev.pest_type ? PEST_META[ev.pest_type] : null;
                     return (
                       <tr key={ev.event_id}>
@@ -666,6 +677,7 @@ export default function AdminPortal() {
           </div>
         </div>
       )}
+      </>}
     </AppShell>
   );
 }

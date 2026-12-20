@@ -141,3 +141,53 @@ assert.equal(buildHourlyActivitySeries(included, included, periodWindow('all',no
   .reduce((n, a) => n + (a.count || 0), 0), 2);
 assert.equal(records.filter(r => matchesReview(r, 'ALL')).length, 4);
 console.log('PASS false detection history, photos, legacy states, pending alerts, progress and chart counts');
+
+// Admin sync must never use a failed global scan or an empty fallback archive.
+const { fetchAdminData } = await fixture('services/grobotApi.js');
+const ids = Array.from({length: 8}, (_, i) => 'SHOP-00' + (i + 1));
+const adminCalls = [];
+let fail = '';
+let active = 0, peak = 0;
+globalThis.fetch = async (url, request) => {
+  const u = new URL(url, 'https://test.invalid');
+  const id = u.searchParams.get('shop_id');
+  const offset = Number(u.searchParams.get('offset'));
+  const route = u.pathname.split('/').pop();
+  adminCalls.push({id, route, offset, headers: request.headers, forced: u.searchParams.get('nocache')});
+  peak = Math.max(peak, ++active);
+  await new Promise(resolve => setTimeout(resolve, 1));
+  active--;
+  if (fail === 'all' || (fail === 'page' && offset > 0) || (fail === 'health' && route === 'device-health')) {
+    return { ok:false, status:503 };
+  }
+  const total = route === 'events' ? (id === ids[0] ? 129 : id === ids[4] ? 0 : 1) : 0;
+  const items = Array.from({length: Math.min(total-offset,100)}, (_, i) => ({
+    shop_id:id, event_id:id+'-F'+(100+offset+i), observed_at:'2026-12-0'+id.at(-1)+'T00:00:00Z',
+  }));
+  if (id === ids[0] && offset) {
+    if (fail === 'mixed') items[0].shop_id = ids[2];
+    if (fail === 'duplicate') items[0].event_id = id + '-F100';
+    if (fail === 'short') items.pop();
+  }
+  return {ok:true, json:async () => ({items,total,next_offset:offset+100<total ? offset+100 : null})};
+};
+const bundle = await fetchAdminData(ids, true);
+assert.deepEqual(bundle.missingShops, []);
+assert.equal(bundle.events.length, 135);
+assert.equal(bundle.events[0].shop_id, 'SHOP-008');
+assert.equal(bundle.events.filter(e => e.shop_id === ids[0]).length, 129);
+assert.deepEqual(new Set(adminCalls.filter(c => c.route === 'events').map(c => c.id)),new Set(ids));
+assert(adminCalls.every(c => ids.includes(c.id) && c.forced === '1' && c.headers.Authorization === 'Bearer fixture'));
+assert(peak <= 3);
+for (fail of ['short','mixed','duplicate','page']) {
+  const partial = await fetchAdminData(ids);
+  assert.deepEqual(partial.missingShops, [ids[0]]);
+  assert.equal(partial.events.length, 6);
+}
+fail = 'health';
+const limited = await fetchAdminData(ids);
+assert.equal(limited.events.length, 135);
+assert.equal(limited.warnings.length, 8);
+fail = 'all';
+await assert.rejects(fetchAdminData(ids), /No shop histories available/);
+console.log('PASS eight scoped AWS feeds, pagination, true zero, partial outages, invalid rows and total outage');
