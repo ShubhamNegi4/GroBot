@@ -1,6 +1,6 @@
 {
   "installCommand": "if [ -f frontend/package.json ]; then npm install && npm --prefix frontend install && npm --prefix backend install; else npm install; fi",
-  "buildCommand": "if [ -f frontend/package.json ]; then npm --prefix frontend run build && if [ \"$VERCEL_ENV\" != preview ]; then node backend/seed-demand.mjs --production; fi; else npm run build; fi",
+  "buildCommand": "if [ -f frontend/package.json ]; then npm --prefix frontend run build; else npm run build; fi",
   "outputDirectory": "frontend/dist",
   "rewrites": [
     {
