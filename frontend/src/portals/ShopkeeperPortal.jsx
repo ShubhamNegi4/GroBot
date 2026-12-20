@@ -1,4 +1,4 @@
-import { captureSource } from '../utils/sighting';
+import { nextPending } from '../utils/sighting';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
@@ -157,12 +157,8 @@ function LatestSighting({ event, inspect, review }) {
   const area = event.location.toLowerCase();
   const detail = event.location_detail?.toLowerCase();
   const place = detail ? `the ${detail} of the ${area}` : `the ${area}`;
-  const incorrect = event.review_status === 'Incorrect Detection';
-  const checked = event.review_status === 'Checked';
   let guidance = `Review the photo, then check ${place}.`;
   if (event.pest_type === 'SNAKE') guidance = 'Review the photo from a safe distance. Keep people away from this area.';
-  if (incorrect) guidance = 'You marked this sighting as incorrect. It is excluded from the charts.';
-  if (checked) guidance = 'You marked this sighting as checked.';
   return (
     <section className="card latest-sighting">
       <button className="latest-photo" onClick={inspect} aria-label="Inspect latest photo">
@@ -177,14 +173,14 @@ function LatestSighting({ event, inspect, review }) {
             {reviewLabel(event.review_status)}
           </span>
         </div>
-        <h2>{incorrect ? 'Dismissed sighting' : 'Possible ' + pest.toLowerCase()} in the {area}</h2>
+        <h2>{'Possible ' + pest.toLowerCase()} in the {area}</h2>
         <p>{event.location_detail && event.location_detail + ' · '}{formatIstDateTime(event.observed_at)} IST</p>
         <FaultNotice event={event} />
         <p className="review-guidance">{guidance}</p>
         <div className="review-actions">
           <button className="btn btn-primary" onClick={inspect}>Inspect photo</button>
-          <button className="btn btn-secondary" disabled={checked} onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
-          <button className="btn btn-secondary" disabled={incorrect} onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
+          <button className="btn btn-secondary" onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
+          <button className="btn btn-secondary" onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
         </div>
       </div>
     </section>
@@ -469,6 +465,11 @@ export default function ShopkeeperPortal() {
     [historyBaseBeforeStatus, historyStatusFilter]
   );
 
+  const pending = nextPending(historyBaseBeforeStatus);
+  useEffect(() => {
+    if (activeTab === 'sightings' && pending && !pending.image_url) void ensureEventImage(pending);
+  }, [activeTab, pending?.event_id, pending?.image_url, ensureEventImage]);
+
   const HISTORY_PAGE_SIZE = 10;
   const totalHistoryPages = Math.max(
     1,
@@ -560,10 +561,6 @@ export default function ShopkeeperPortal() {
       </select>
     ) : activeTab === 'sightings' ? (
       <div className="history-actions">
-        <span className="badge badge-sim">
-          {user.shopId !== 'SHOP-001' ? 'Simulated captures' :
-            filteredSightingHistory.length ? captureSource(filteredSightingHistory[0]) : 'ESP32 camera'}
-        </span>
                 <select
                   aria-label="Filter History by Time Period"
                   className="select-input"
@@ -943,9 +940,6 @@ export default function ShopkeeperPortal() {
                             </span>
                             <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>·</span>
                             <span>{ev.location}</span>
-                            {ev.is_test_record && (
-                              <span className="badge badge-sim">Simulated capture</span>
-                            )}
                           </div>
                           <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '3px' }}>
                             {formatIstDateTime(ev.observed_at)} IST
@@ -1136,11 +1130,16 @@ export default function ShopkeeperPortal() {
       {/* TAB 2: SIGHTING HISTORY (Common Filters, Doughnut + Hourly Line, Inspection Progress, List/Photo View + Pagination) */}
       {!isInitialLoading && activeTab === 'sightings' && (
         <>
-          <LatestSighting
-            event={filteredSightingHistory[0]}
-            inspect={() => handleOpenSightingModal(filteredSightingHistory[0], filteredSightingHistory)}
-            review={updateEventReview}
-          />
+          {pending ? (
+            <LatestSighting
+              key={pending.event_id}
+              event={pending}
+              inspect={() => handleOpenSightingModal(pending, historyBaseBeforeStatus)}
+              review={updateEventReview}
+            />
+          ) : historyBaseBeforeStatus.length > 0 && (
+            <section className="card" role="status" style={{ padding: 22 }}>All sightings reviewed</section>
+          )}
 
           {/* 3. COLLAPSIBLE GRAPH SECTION (LEFT: PESTS FOUND DOUGHNUT · RIGHT: HOURLY PEST ACTIVITY LINE) */}
           {showHistoryGraphs && (
@@ -1795,11 +1794,6 @@ export default function ShopkeeperPortal() {
                           <td>
                             {sp.label}
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
-                            {ev.is_test_record && user.shopId === 'SHOP-001' && (
-                              <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
-                                Simulated
-                              </span>
-                            )}
                           </td>
                           <td>
                             <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
@@ -1834,7 +1828,7 @@ export default function ShopkeeperPortal() {
                       onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
                       className="photo-view-card"
                     >
-                      <NightVisionSnapshot event={ev} compact showProvenance />
+                      <NightVisionSnapshot event={ev} compact />
                       <FaultNotice event={ev} />
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -2067,7 +2061,7 @@ export default function ShopkeeperPortal() {
                 </div>
               )}
             </div>
-            <NightVisionSnapshot event={selectedEvent} showProvenance />
+            <NightVisionSnapshot event={selectedEvent} />
 
             <div
               className="grid-2"
@@ -2090,10 +2084,6 @@ export default function ShopkeeperPortal() {
               </div>
               <div>
                 <strong>Date &amp; Time:</strong> {formatIstDateTime(selectedEvent.observed_at)} IST
-              </div>
-              <div>
-                <strong>Record Type:</strong>{' '}
-                {captureSource(selectedEvent)}
               </div>
             </div>
 

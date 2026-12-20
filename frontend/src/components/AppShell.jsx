@@ -103,7 +103,6 @@ export default function AppShell({
             <div style={{ color: 'white', lineHeight: 1.7 }}>
               <strong>{currentShop?.name || user.shop?.name || user.shopId}</strong>
               <div>{user.shopId} · Store owner</div>
-              <small>{user.shopId === 'SHOP-001' ? 'ESP32 camera' : 'Simulated store data'}</small>
             </div>
           )}
           {!desktopCollapsed && (user.role !== 'shopkeeper' || cloudState.loading || cloudState.archived || cloudState.error) && (

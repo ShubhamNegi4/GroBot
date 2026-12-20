@@ -16,3 +16,8 @@ export function captureSource(event) {
   if (event?.data_source === 'SIMULATED' || event?.is_test_record) return 'Simulated capture';
   return 'Source unrecorded';
 }
+
+// The history is newest first. A status filter only changes the records below the queue.
+export function nextPending(rows) {
+  return rows.find(row => ['New', 'To Check'].includes(row.review_status));
+}

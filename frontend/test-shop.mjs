@@ -67,3 +67,14 @@ for (const role of ['admin', 'technician']) {
   await assert.rejects(mongoSignIn(credentials), { status: 401 });
 }
 console.log('PASS role selection, eight store IDs, mismatched shop and role responses');
+
+const { nextPending } = await fixture('utils/sighting.js');
+const history = ['Checked','Incorrect Detection','To Check','New'].map(review_status=>({review_status}));
+assert.equal(nextPending(history),history[2]);
+history[2].review_status='Checked';
+assert.equal(nextPending(history),history[3]);
+history[3].review_status='Incorrect Detection';
+assert.equal(nextPending(history),undefined);
+assert.equal(nextPending([]),undefined);
+assert.equal(history.length,4);
+console.log('PASS pending queue advances on check and dismissal, preserves history and empties');
