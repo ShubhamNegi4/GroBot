@@ -21,7 +21,6 @@ import {
   ChevronDown,
   ChevronUp,
   AlertTriangle,
-  ShieldCheck,
   List,
   LayoutGrid,
   X,
@@ -617,58 +616,6 @@ export default function ShopkeeperPortal() {
       {/* TAB 1: MY SHOP (FOCUSED ON PEST DETECTION, NO CLUTTER OR TECHNICAL JARGON) */}
       {!isInitialLoading && activeTab === 'overview' && (
         <>
-          {/* 1. PEST DETECTION INTRO BANNER */}
-          <div
-            className="card"
-            style={{
-              background: 'linear-gradient(135deg, #f0fdf4 0%, #ffffff 70%)',
-              borderColor: '#bbf7d0',
-              padding: '18px 22px',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '16px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    color: '#15803d',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                    marginBottom: '4px',
-                  }}
-                >
-                  <ShieldCheck size={15} />
-                  GROBOT · SMART STORE MONITORING
-                </div>
-                <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                  Automated Pest Detection
-                </div>
-                <div style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginTop: '3px' }}>
-                  GROBOT detects and identifies pests, captures photographic evidence and highlights the areas that need your attention.
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => jumpToSightings()}
-              >
-                View All Sightings <ArrowRight size={14} />
-              </button>
-            </div>
-          </div>
-
           {/* 2. THREE PEST SUMMARY CARDS */}
           <div className="grid-3">
             <div
