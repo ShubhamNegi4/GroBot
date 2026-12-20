@@ -6,6 +6,7 @@ import {
   awsSessionLogin,
   awsSessionLogout,
   fetchMongoBootstrap,
+  fetchMongoState,
   fetchWorkflowConfig,
   saveMongoReview,
   createMongoTicket,
@@ -251,12 +252,14 @@ export function GrobotProvider({ children }) {
     }
   }, [ticketOverrides]);
 
+  const syncSequence = useRef(0);
   const syncCloudData = useCallback(
-    async ({ shopId = null, days = 'all', forceRefresh = false } = {}) => {
+    async ({ shopId = null, days = 'all', forceRefresh = false, preview = false } = {}) => {
+      const sequence = ++syncSequence.current;
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
-        const [awsBundle, mongoBoot, cfgRes] = await Promise.all([
-          fetchAllCloudData({ shopId, days, forceRefresh }).catch((err) => ({
+        const [awsBundle, mongoState, cfgRes] = await Promise.all([
+          fetchAllCloudData({ shopId, days, forceRefresh, preview }).catch((err) => ({
             shops: [],
             summary: null,
             globalDiagnostics: null,
@@ -268,43 +271,39 @@ export function GrobotProvider({ children }) {
             deviceHealth: [],
             warnings: [err?.message || 'Cloud unavailable'],
           })),
-          fetchMongoBootstrap(shopId).catch((err) => ({
+          preview ? null : fetchMongoState(shopId).catch((err) => ({
             ok: false,
             connected: false,
             error: err?.message,
           })),
-          fetchWorkflowConfig().catch(() => null),
+          preview ? null : fetchWorkflowConfig().catch(() => null),
         ]);
 
+        if (sequence !== syncSequence.current) return;
+        // An empty event page is valid. Only load the snapshot on a failed read.
+        const needsSnapshot = !preview && !awsBundle.eventsAvailable;
+        const snapshot = needsSnapshot
+          ? await fetchMongoBootstrap(shopId).catch(() => null)
+          : null;
+        if (sequence !== syncSequence.current) return;
+        const mongoBoot = snapshot?.ok && snapshot.connected ? snapshot : mongoState;
         const activeConfig = cfgRes?.ok ? cfgRes : workflowConfig;
         if (cfgRes?.ok) {
           setWorkflowConfig(cfgRes);
         }
 
         const mongoConnected = Boolean(mongoBoot?.ok && mongoBoot?.connected);
-        const hasAwsData =
-          Boolean(awsBundle.summary) ||
-          Boolean(awsBundle.globalDiagnostics) ||
-          awsBundle.events.length > 0 ||
-          awsBundle.faults.length > 0;
-
-        // If AWS failed/erased on deployed frontend, serve full data directly from MongoDB!
-        const bundle = hasAwsData
-          ? awsBundle
-          : mongoConnected && (mongoBoot.events?.length > 0 || mongoBoot.shops?.length > 0)
-            ? {
-                shops: mongoBoot.shops || [],
-                summary: mongoBoot.summary || null,
-                globalDiagnostics: mongoBoot.globalDiagnostics || null,
-                shopDiagnostics: mongoBoot.shopDiagnostics || null,
-                events: mongoBoot.events || [],
-                eventsTotal: mongoBoot.events?.length || 0,
-                images: [],
-                faults: mongoBoot.tickets || [],
-                deviceHealth: [],
-                warnings: awsBundle.warnings || [],
-              }
-            : awsBundle;
+        const bundle = snapshot?.ok && snapshot.connected && Array.isArray(snapshot.events)
+          ? {
+              ...awsBundle,
+              shops: snapshot.shops || awsBundle.shops,
+              events: snapshot.events,
+              eventsTotal: snapshot.events.length,
+              summary: awsBundle.summary || snapshot.summary || null,
+              globalDiagnostics: awsBundle.globalDiagnostics || snapshot.globalDiagnostics || null,
+              shopDiagnostics: awsBundle.shopDiagnostics || snapshot.shopDiagnostics || null,
+            }
+          : awsBundle;
 
         const mongoRes = mongoBoot;
         const mongoReviewMap = { ...reviewOverrides };
@@ -318,6 +317,7 @@ export function GrobotProvider({ children }) {
         const mongoTickets = mongoConnected && Array.isArray(mongoRes.tickets) ? mongoRes.tickets : [];
 
         const hasCloudData =
+          bundle.eventsAvailable ||
           Boolean(bundle.summary) ||
           Boolean(bundle.globalDiagnostics) ||
           bundle.events.length > 0 ||
@@ -439,17 +439,17 @@ export function GrobotProvider({ children }) {
           };
         });
 
-        if (mongoConnected && mappedEvents.length > 0) {
+        if (awsBundle.eventsAvailable && mongoConnected && mappedEvents.length > 0) {
           syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
         }
 
         const openFaultsForEmail = mappedFaults.filter(
           (t) => t.status !== 'Resolved & Verified'
         );
-        if (openFaultsForEmail.length > 0) {
+        if (!preview && openFaultsForEmail.length > 0) {
           notifyTechnicianFaults({ faults: openFaultsForEmail, trigger: 'auto' })
             .then((mailRes) => {
-              if (!mailRes?.ok || !Array.isArray(mailRes.results)) return;
+              if (sequence !== syncSequence.current || !mailRes?.ok || !Array.isArray(mailRes.results)) return;
               const byTicket = new Map(mailRes.results.map((r) => [r.ticket_id, r]));
               setTickets((prev) =>
                 prev.map((t) => {
@@ -491,7 +491,7 @@ export function GrobotProvider({ children }) {
         setLogs(liveLogs);
         setCloudState({
           loading: false,
-          hasLoadedOnce: true,
+          hasLoadedOnce: !preview,
           error: null,
           lastSyncedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
           days,
@@ -501,9 +501,10 @@ export function GrobotProvider({ children }) {
           shopDiagnostics: bundle.shopDiagnostics,
           deviceHealth: bundle.deviceHealth,
           mongoConnected,
-          mongoError: mongoConnected ? null : mongoRes?.error || 'MongoDB unavailable',
+          mongoError: preview || mongoConnected ? null : mongoRes?.error || 'MongoDB unavailable',
         });
       } catch (err) {
+        if (sequence !== syncSequence.current) return;
         setCloudState((prev) => ({
           ...prev,
           loading: false,
@@ -587,7 +588,7 @@ export function GrobotProvider({ children }) {
         }
       }
       if (active) setAuthChecking(false);
-      await syncCloudData({ shopId: null, days: 'all' });
+      if (active) await syncCloudData({ preview: true });
     };
     restoreSession();
     return () => {
@@ -731,6 +732,7 @@ export function GrobotProvider({ children }) {
     setDemoModeActive(false);
     awsSessionLogout();
     setUser(null);
+    syncCloudData({ preview: true });
   };
 
   const resetLocalOverrides = () => {

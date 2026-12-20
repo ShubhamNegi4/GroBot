@@ -13,37 +13,36 @@ function getProxySid() {
   return sid;
 }
 
-async function cloudFetchJson(path, retries = 2) {
-  let lastErr = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+const pendingCloudReads = new Map();
+
+function cloudFetchJson(path) {
+  if (pendingCloudReads.has(path)) return pendingCloudReads.get(path);
+  const result = readCloud(path).finally(() => pendingCloudReads.delete(path));
+  pendingCloudReads.set(path, result);
+  return result;
+}
+
+async function readCloud(path) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
     try {
-      const res = await fetch(`${CLOUD_PROXY}${path}`, {
+      res = await fetch(`${CLOUD_PROXY}${path}`, {
         headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(12000),
       });
-      if (res.ok) {
-        return await res.json();
-      }
-      const text = await res.text().catch(() => '');
-      lastErr = new Error(`${path} HTTP ${res.status}: ${text || res.statusText}`);
-      if ((res.status === 503 || res.status === 429) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
-        continue;
-      }
-      throw lastErr;
     } catch (err) {
-      lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
-        continue;
-      }
-      throw lastErr;
+      if (attempt || err.name !== 'TypeError') throw err;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      continue;
     }
+    if (res.ok) return res.json();
+    // The proxy already retries throttled requests.
+    throw new Error(`${path} HTTP ${res.status}: ${res.statusText}`);
   }
-  throw lastErr;
 }
 
 /**
- * Runs async tasks with bounded concurrency (max 2 at a time) to avoid
+ * Runs async tasks with bounded concurrency (default 2 at a time) to avoid
  * overwhelming AWS Lambda / DynamoDB read throughput.
  */
 async function runWithConcurrency(tasks, concurrency = 2) {
@@ -74,43 +73,36 @@ export async function fetchShopImages(shopId, limit = 100) {
   return res?.items || [];
 }
 
-export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = false } = {}) {
+export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = false, preview = false } = {}) {
   const shopParam = shopId ? `shop_id=${encodeURIComponent(shopId)}&` : '';
   const nocache = forceRefresh ? '&nocache=1' : '';
   const nocacheOnly = forceRefresh ? '?nocache=1' : '';
 
+  const globalView = !shopId && !preview;
+  const skip = () => null;
   const tasks = [
-    () => cloudFetchJson(`/shops${nocacheOnly}`),
-    () => cloudFetchJson(`/summary?days=${encodeURIComponent(days)}${nocache}`),
-    () => cloudFetchJson(`/diagnostics?days=${encodeURIComponent(days)}${nocache}`),
-    () =>
-      shopId
-        ? cloudFetchJson(`/diagnostics?shop_id=${encodeURIComponent(shopId)}&days=${encodeURIComponent(days)}${nocache}`)
-        : Promise.resolve(null),
-    () => cloudFetchJson(`/events?${shopParam}limit=100&offset=0${nocache}`),
-    () =>
-      cloudFetchJson(
-        `/images?shop_id=${encodeURIComponent(shopId || 'SHOP-001')}&limit=100&offset=0${nocache}`
-      ),
-    () =>
-      !shopId
-        ? cloudFetchJson(`/images?shop_id=SHOP-002&limit=50&offset=0${nocache}`)
-        : Promise.resolve(null),
+    globalView ? () => cloudFetchJson(`/shops${nocacheOnly}`) : skip,
+    shopId ? skip : () => cloudFetchJson(`/summary?days=${encodeURIComponent(days)}${nocache}`),
+    globalView ? () => cloudFetchJson(`/diagnostics?days=${encodeURIComponent(days)}${nocache}`) : skip,
+    preview ? skip : () => cloudFetchJson(`/events?${shopParam}limit=100&offset=0${nocache}`),
+    preview ? skip : () => cloudFetchJson(
+      `/images?shop_id=${encodeURIComponent(shopId || 'SHOP-001')}&limit=100&offset=0${nocache}`
+    ),
+    globalView ? () => cloudFetchJson(`/images?shop_id=SHOP-002&limit=50&offset=0${nocache}`) : skip,
     () => cloudFetchJson(`/faults${nocacheOnly}`),
-    () => cloudFetchJson(`/device-health${nocacheOnly}`),
+    preview ? skip : () => cloudFetchJson(`/device-health${nocacheOnly}`),
   ];
 
   const [
     shopsRes,
     summaryRes,
     globalDiagRes,
-    shopDiagRes,
     eventsPage0,
     imagesPageA,
     imagesPageB,
     faultsRes,
     healthRes,
-  ] = await runWithConcurrency(tasks, 2);
+  ] = await runWithConcurrency(tasks, shopId ? 4 : 2);
 
   const warnings = [];
   const valOrWarn = (r, label) => {
@@ -122,7 +114,6 @@ export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = f
   const shopsData = valOrWarn(shopsRes, 'shops');
   const summaryData = valOrWarn(summaryRes, 'summary');
   const globalDiagData = valOrWarn(globalDiagRes, 'diagnostics');
-  const shopDiagData = valOrWarn(shopDiagRes, 'shop diagnostics');
   const eventsData = valOrWarn(eventsPage0, 'events');
   const imagesDataA = valOrWarn(imagesPageA, 'images');
   const imagesDataB = valOrWarn(imagesPageB, 'images-b');
@@ -148,7 +139,8 @@ export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = f
     shops: shopsData?.shops || [],
     summary: summaryData,
     globalDiagnostics: globalDiagData,
-    shopDiagnostics: shopDiagData || globalDiagData,
+    shopDiagnostics: globalDiagData,
+    eventsAvailable: Array.isArray(eventsData?.items),
     events: eventsList,
     eventsTotal: totalEventsCount,
     images: [...(imagesDataA?.items || []), ...(imagesDataB?.items || [])],
@@ -292,7 +284,7 @@ export async function mongoListUsers() {
 }
 
 export async function fetchWorkflowConfig() {
-  const res = await fetch(`${DB_PROXY}/config`);
+  const res = await fetch(`${DB_PROXY}/config`, { signal: AbortSignal.timeout(6000) });
   return res.json();
 }
 
@@ -304,6 +296,7 @@ export async function fetchMongoHealth() {
 export async function fetchMongoState(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
   const res = await fetch(`${DB_PROXY}/state${qs}`, {
+    signal: AbortSignal.timeout(8000),
     headers: getAuthHeaders(),
   });
   return res.json();
@@ -312,6 +305,7 @@ export async function fetchMongoState(shopId = null) {
 export async function fetchMongoBootstrap(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
   const res = await fetch(`${DB_PROXY}/bootstrap${qs}`, {
+    signal: AbortSignal.timeout(8000),
     headers: getAuthHeaders(),
   });
   return res.json();
