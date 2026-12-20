@@ -1,3 +1,4 @@
+import { authorize } from '../access.js';
 import {
   handleGetConfig,
   handleDbHealth,
@@ -43,9 +44,15 @@ export default async function handler(req, res) {
   try {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const subPath = (urlObj.searchParams.get('__path') || '').replace(/^\/+/, '');
+    res.setHeader('Cache-Control', 'private, no-store');
+    urlObj.searchParams.delete('__path');
+    const result = await authorize(req, 'db', subPath, urlObj.searchParams);
+    if (result.error) return res.status(result.status).json({ok:false,error:result.error});
+    req.viewer = result.user;
     const method = (req.method || 'GET').toUpperCase();
 
     if (method === 'GET' && subPath === 'config') {
+      if (req.viewer?.role === 'shopkeeper') return res.status(200).json({ok:true,maintenance:handleGetConfig().body.maintenance});
       const out = handleGetConfig();
       res.status(out.status).json(out.body);
       return;
@@ -58,14 +65,14 @@ export default async function handler(req, res) {
     }
 
     if (method === 'GET' && subPath === 'state') {
-      const shopId = urlObj.searchParams.get('shop_id');
+      const shopId = req.viewer?.role === 'shopkeeper' ? req.viewer.shop_id : urlObj.searchParams.get('shop_id');
       const out = await handleGetState(shopId);
       res.status(out.status).json(out.body);
       return;
     }
 
     if (method === 'GET' && subPath === 'bootstrap') {
-      const shopId = urlObj.searchParams.get('shop_id');
+      const shopId = req.viewer?.role === 'shopkeeper' ? req.viewer.shop_id : urlObj.searchParams.get('shop_id');
       const out = await handleBootstrapFromMongo(shopId);
       res.status(out.status).json(out.body);
       return;

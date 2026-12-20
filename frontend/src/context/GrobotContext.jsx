@@ -3,9 +3,8 @@ import { SHOP_DIRECTORY, STORE_MONITORING_UNITS } from '../data/mockGrobotData';
 import {
   fetchAllCloudData,
   fetchShopImages,
-  awsSessionLogin,
-  awsSessionLogout,
   fetchMongoBootstrap,
+  fetchMongoState,
   fetchWorkflowConfig,
   saveMongoReview,
   createMongoTicket,
@@ -13,29 +12,17 @@ import {
   syncMongoAwsSnapshot,
   notifyTechnicianFaults,
   mongoSignIn,
-  mongoSignUp,
   mongoFetchMe,
   mongoLogout,
   getStoredAuthToken,
   setStoredAuthToken,
-  setDemoModeActive,
 } from '../services/grobotApi';
 
-const REVIEW_STORAGE_KEY = 'grobot_local_reviews_v3';
-const TICKET_STORAGE_KEY = 'grobot_local_ticket_overrides_v3';
+import { mlScore, confidenceText } from '../utils/sighting';
 
 const GrobotContext = createContext(null);
 
-function loadJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function normalizeReviewStatus(status) {
+function normalizeReviewStatus(status) {
   const s = String(status || '').trim();
   if (s === 'Seen' || s === 'Acknowledged' || s === 'To Check') return 'To Check';
   if (s === 'Resolved' || s === 'Checked') return 'Checked';
@@ -52,6 +39,7 @@ export function normalizeAreaName(rawLocation, pirDeviceId) {
   if (lower.includes('camera_patrol') || lower === 'general store aisle') {
     return 'camera_patrol';
   }
+  if (!pirDeviceId && loc) return loc.split(/ [–-] /)[0];
   if (lower.includes('dairy') || pirDeviceId === 'PIR-01') return 'Dairy Section';
   if (lower.includes('grocery') || lower.includes('bottom shelf') || pirDeviceId === 'PIR-02') {
     return 'Grocery Section';
@@ -73,7 +61,7 @@ function mapTicketStatusToEquipmentCondition(ticketStatus) {
   return 'Needs Repair';
 }
 
-function buildDeviceListForShop(shopId, healthItems, mergedTickets, hasCloudData) {
+function buildDeviceListForShop(shopId, healthItems, mergedTickets) {
   return STORE_MONITORING_UNITS.map((unit) => {
     const h = healthItems.find((x) => x.shop_id === shopId && x.device_id === unit.id);
     const activeTicket = mergedTickets.find(
@@ -110,26 +98,13 @@ function buildDeviceListForShop(shopId, healthItems, mergedTickets, hasCloudData
       };
     }
 
-    if (!hasCloudData) {
-      return {
-        id: unit.id,
-        type: unit.formalName,
-        area: unit.area,
-        pin: unit.location,
-        status: 'Status Unavailable',
-        lastCheck: 'Unavailable',
-        faultTitle: null,
-        ticketStatus: null,
-      };
-    }
-
     return {
       id: unit.id,
       type: unit.formalName,
       area: unit.area,
       pin: unit.location,
-      status: 'Working',
-      lastCheck: 'Active',
+      status: 'Status Unavailable',
+      lastCheck: 'Unavailable',
       faultTitle: null,
       ticketStatus: null,
     };
@@ -195,15 +170,15 @@ export function GrobotProvider({ children }) {
       pirCount: 0,
       patrolCount: 0,
       lastHeartbeat: 'Loading...',
-      devices: buildDeviceListForShop(s.shop_id, [], [], false),
+      devices: buildDeviceListForShop(s.shop_id, [], []),
     }))
   );
   const [events, setEvents] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [logs, setLogs] = useState([]);
 
-  const [reviewOverrides, setReviewOverrides] = useState(() => loadJson(REVIEW_STORAGE_KEY, {}));
-  const [ticketOverrides, setTicketOverrides] = useState(() => loadJson(TICKET_STORAGE_KEY, {}));
+  const [reviewOverrides, setReviewOverrides] = useState({});
+  const [ticketOverrides, setTicketOverrides] = useState({});
 
   const [workflowConfig, setWorkflowConfig] = useState({
     users: {
@@ -235,27 +210,22 @@ export function GrobotProvider({ children }) {
     mongoError: null,
   });
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(reviewOverrides));
-    } catch {
-      // ignore
-    }
-  }, [reviewOverrides]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(TICKET_STORAGE_KEY, JSON.stringify(ticketOverrides));
-    } catch {
-      // ignore
-    }
-  }, [ticketOverrides]);
-
+  const viewerRef = useRef(null);
+  const [restoreError, setRestoreError] = useState(false);
+  // A late login response must never replace a newer shop or refresh.
+  const syncSequence = useRef(0);
   const syncCloudData = useCallback(
     async ({ shopId = null, days = 'all', forceRefresh = false } = {}) => {
+      const viewer = viewerRef.current;
+      if (!viewer || !getStoredAuthToken()) return;
+      if (viewer.role === 'shopkeeper') {
+        if (!viewer.shopId) return;
+        shopId = viewer.shopId;
+      }
+      const sequence = ++syncSequence.current;
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
-        const [awsBundle, mongoBoot, cfgRes] = await Promise.all([
+        const [awsBundle, mongoState, cfgRes] = await Promise.all([
           fetchAllCloudData({ shopId, days, forceRefresh }).catch((err) => ({
             shops: [],
             summary: null,
@@ -268,13 +238,25 @@ export function GrobotProvider({ children }) {
             deviceHealth: [],
             warnings: [err?.message || 'Cloud unavailable'],
           })),
-          fetchMongoBootstrap(shopId).catch((err) => ({
+          fetchMongoState(shopId).catch((err) => ({
             ok: false,
             connected: false,
             error: err?.message,
           })),
-          fetchWorkflowConfig().catch(() => null),
+          shopId ? null : fetchWorkflowConfig().catch(() => null),
         ]);
+
+        if (sequence !== syncSequence.current) return;
+
+        // Read the large Mongo event archive only when the primary read failed.
+        const primaryReady = awsBundle.eventsLoaded;
+        const mongoBoot = primaryReady
+          ? { ...mongoState, shopDetails: mongoState?.shops || [] }
+          : await fetchMongoBootstrap(shopId).catch(() => null);
+        if (sequence !== syncSequence.current) return;
+        if (!primaryReady && !mongoBoot?.connected) {
+          throw new Error('Cloud records unavailable. Please refresh.');
+        }
 
         const activeConfig = cfgRes?.ok ? cfgRes : workflowConfig;
         if (cfgRes?.ok) {
@@ -282,30 +264,27 @@ export function GrobotProvider({ children }) {
         }
 
         const mongoConnected = Boolean(mongoBoot?.ok && mongoBoot?.connected);
-        const hasAwsData =
-          Boolean(awsBundle.summary) ||
-          Boolean(awsBundle.globalDiagnostics) ||
-          awsBundle.events.length > 0 ||
-          awsBundle.faults.length > 0;
-
-        // If AWS failed/erased on deployed frontend, serve full data directly from MongoDB!
-        const bundle = hasAwsData
+        const bundle = primaryReady
           ? awsBundle
-          : mongoConnected && (mongoBoot.events?.length > 0 || mongoBoot.shops?.length > 0)
-            ? {
-                shops: mongoBoot.shops || [],
-                summary: mongoBoot.summary || null,
-                globalDiagnostics: mongoBoot.globalDiagnostics || null,
-                shopDiagnostics: mongoBoot.shopDiagnostics || null,
-                events: mongoBoot.events || [],
-                eventsTotal: mongoBoot.events?.length || 0,
-                images: [],
-                faults: mongoBoot.tickets || [],
-                deviceHealth: [],
-                warnings: awsBundle.warnings || [],
-              }
-            : awsBundle;
+          : {
+              shops: mongoBoot.shops || [],
+              summary: mongoBoot.summary || null,
+              globalDiagnostics: mongoBoot.globalDiagnostics || null,
+              shopDiagnostics: mongoBoot.shopDiagnostics || null,
+              events: mongoBoot.events || [],
+              eventsTotal: mongoBoot.events?.length || 0,
+              images: [],
+              faults: mongoBoot.tickets || [],
+              deviceHealth: [],
+              warnings: awsBundle.warnings || [],
+            };
 
+        if (shopId) {
+          for (const key of ['events', 'faults', 'deviceHealth', 'images']) {
+            bundle[key] = bundle[key].filter(row => row.shop_id === shopId ||
+              (!row.shop_id && row.event_id?.startsWith(shopId + '-F')));
+          }
+        }
         const mongoRes = mongoBoot;
         const mongoReviewMap = { ...reviewOverrides };
         if (mongoConnected && Array.isArray(mongoRes.reviews)) {
@@ -315,9 +294,11 @@ export function GrobotProvider({ children }) {
             }
           });
         }
-        const mongoTickets = mongoConnected && Array.isArray(mongoRes.tickets) ? mongoRes.tickets : [];
+        const mongoTickets = mongoConnected && Array.isArray(mongoRes.tickets)
+          ? mongoRes.tickets.filter(t => !shopId || t.shop_id === shopId) : [];
 
         const hasCloudData =
+          primaryReady ||
           Boolean(bundle.summary) ||
           Boolean(bundle.globalDiagnostics) ||
           bundle.events.length > 0 ||
@@ -347,7 +328,7 @@ export function GrobotProvider({ children }) {
           const cs = customShopRef.current;
           shopMap.set(cs.shop_id, { ...(shopMap.get(cs.shop_id) || {}), ...cs });
         }
-        const shopIds = Array.from(
+        const shopIds = shopId ? [shopId] : Array.from(
           new Set([
             ...(bundle.shops.length > 0 ? bundle.shops : []),
             ...Array.from(shopMap.keys()),
@@ -391,11 +372,11 @@ export function GrobotProvider({ children }) {
             pirCount,
             patrolCount: camCount,
             lastHeartbeat: 'Synced',
-            devices: buildDeviceListForShop(meta.shop_id, bundle.deviceHealth, mappedFaults, hasCloudData),
+            devices: buildDeviceListForShop(meta.shop_id, bundle.deviceHealth, mappedFaults),
           };
         });
 
-        const mappedEvents = bundle.events.map((ev) => {
+        const mappedEvents = bundle.events.filter(ev => !shopId || ev.shop_id === shopId).map((ev) => {
           const triggerSrc = ev.trigger_source === 'PIR' ? 'PIR' : 'CAMERA_PATROL';
           const rawLoc = ev.zone_name || ev.location || '';
           const normalizedArea = normalizeAreaName(rawLoc, ev.pir_device_id);
@@ -417,6 +398,7 @@ export function GrobotProvider({ children }) {
             return new Date(ev.observed_at).getTime() >= new Date(t.first_seen).getTime();
           });
 
+          const source = ev.data_source || null;
           return {
             event_id: ev.event_id,
             event_key: `confirmed#${ev.event_id}`,
@@ -426,30 +408,33 @@ export function GrobotProvider({ children }) {
             trigger_source: triggerSrc,
             location: normalizedArea === 'camera_patrol' ? 'General Store Area' : normalizedArea,
             normalized_area: normalizedArea,
+            location_detail: rawLoc.split(/ [–-] /).slice(1).join(' · '),
             status: ev.status || 'PEST_DETECTED',
             pest_type: normalizedPest,
-            confidence: typeof ev.confidence === 'number' ? ev.confidence : 0.9,
+            confidence: mlScore(ev),
+            data_source: source,
+            model_version: ev.model_version || null,
             observed_at: ev.observed_at,
             image_url: ev.status === 'PEST_DETECTED' ? imageByEventId.get(ev.event_id) || null : null,
             detection_mode: ev.detection_mode || 'CLOUD',
-            is_test_record: String(ev.detection_mode || '').toUpperCase() === 'SIMULATED',
+            is_test_record: source === 'SIMULATED' || String(ev.detection_mode || '').toUpperCase() === 'SIMULATED',
             suppressed_by_fault: Boolean(activeDeviceFault),
             review_status: normalizeReviewStatus(localOverride || 'New'),
             verified_product_damage: null, // Never claim product damage unless verified in DB
           };
         });
 
-        if (mongoConnected && mappedEvents.length > 0) {
+        if (viewer.role === 'admin' && primaryReady && mongoConnected && mappedEvents.length > 0) {
           syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
         }
 
         const openFaultsForEmail = mappedFaults.filter(
           (t) => t.status !== 'Resolved & Verified'
         );
-        if (openFaultsForEmail.length > 0) {
+        if (viewer.role !== 'shopkeeper' && openFaultsForEmail.length > 0) {
           notifyTechnicianFaults({ faults: openFaultsForEmail, trigger: 'auto' })
             .then((mailRes) => {
-              if (!mailRes?.ok || !Array.isArray(mailRes.results)) return;
+              if (sequence !== syncSequence.current || !mailRes?.ok || !Array.isArray(mailRes.results)) return;
               const byTicket = new Map(mailRes.results.map((r) => [r.ticket_id, r]));
               setTickets((prev) =>
                 prev.map((t) => {
@@ -481,7 +466,7 @@ export function GrobotProvider({ children }) {
             shop: ev.shop_id,
             stage: ev.trigger_source === 'PIR' ? `Area Detector (${ev.pir_device_id})` : 'Camera Patrol',
             outcome: 'SAVED',
-            detail: `${ev.event_id} · ${ev.pest_type || ev.status} (${Math.round(ev.confidence * 100)}%)`,
+            detail: `${ev.event_id} · ${ev.pest_type || ev.status} (${confidenceText(ev)})`,
           })),
         ];
 
@@ -492,6 +477,8 @@ export function GrobotProvider({ children }) {
         setCloudState({
           loading: false,
           hasLoadedOnce: true,
+          archived: !primaryReady,
+          partial: primaryReady && (bundle.warnings.length > 0 || !mongoConnected),
           error: null,
           lastSyncedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
           days,
@@ -504,6 +491,7 @@ export function GrobotProvider({ children }) {
           mongoError: mongoConnected ? null : mongoRes?.error || 'MongoDB unavailable',
         });
       } catch (err) {
+        if (sequence !== syncSequence.current) return;
         setCloudState((prev) => ({
           ...prev,
           loading: false,
@@ -517,7 +505,7 @@ export function GrobotProvider({ children }) {
   const ensureEventImage = useCallback(async (ev) => {
     if (!ev || ev.image_url || ev.status !== 'PEST_DETECTED') return ev;
     try {
-      const imgs = await fetchShopImages(ev.shop_id, 100);
+      const imgs = await fetchShopImages(ev.shop_id, 100, ev.event_id);
       const map = new Map(imgs.map((i) => [i.event_id, i.image_url]));
       if (map.size > 0) {
         setEvents((prev) =>
@@ -553,48 +541,6 @@ export function GrobotProvider({ children }) {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const restoreSession = async () => {
-      const token = getStoredAuthToken();
-      if (token) {
-        try {
-          const meRes = await mongoFetchMe();
-          const me = meRes?.user || meRes;
-          if (active && me) {
-            setDemoModeActive(false);
-            customShopRef.current = meRes?.shop || null;
-            const restored = {
-              role: me.role,
-              name: me.name,
-              username: me.username,
-              email: me.email,
-              shopId: me.shop_id || 'SHOP-001',
-              shop: meRes?.shop || null,
-              permissions: me.permissions || [],
-              mode: 'mongo',
-            };
-            setUser(restored);
-            await syncCloudData({
-              shopId: restored.role === 'shopkeeper' ? restored.shopId : null,
-              days: 'all',
-            });
-            if (active) setAuthChecking(false);
-            return;
-          }
-        } catch {
-          setStoredAuthToken('');
-        }
-      }
-      if (active) setAuthChecking(false);
-      await syncCloudData({ shopId: null, days: 'all' });
-    };
-    restoreSession();
-    return () => {
-      active = false;
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   const ROLE_PERMISSIONS_MAP = {
     admin: [
       'view_all_shops',
@@ -618,148 +564,108 @@ export function GrobotProvider({ children }) {
     return perms.includes(permission);
   };
 
-  const signInWithMongo = async ({ identifier, password }) => {
-    const res = await mongoSignIn({ identifier, password });
-    setStoredAuthToken(res.token);
-    setDemoModeActive(false);
-    customShopRef.current = res.shop || null;
-    const signedUser = {
-      role: res.user.role,
-      name: res.user.name,
-      username: res.user.username,
-      email: res.user.email,
-      shopId: res.user.shop_id || 'SHOP-001',
-      shop: res.shop || null,
-      permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
-      mode: 'mongo',
-    };
-    setUser(signedUser);
-    await syncCloudData({
-      shopId: signedUser.role === 'shopkeeper' ? signedUser.shopId : null,
-      days: 'all',
-    });
-    return signedUser;
-  };
-
-  const signUpWithMongo = async ({
-    name,
-    username,
-    email,
-    password,
-    role,
-    shop_id,
-    store_name,
-    store_area,
-    phone,
-  }) => {
-    const res = await mongoSignUp({
-      name,
-      username,
-      email,
-      password,
-      role,
-      shop_id,
-      store_name,
-      store_area,
-      phone,
-    });
-    setStoredAuthToken(res.token);
-    setDemoModeActive(false);
-    customShopRef.current = res.shop || null;
-    const createdUser = {
-      role: res.user.role,
-      name: res.user.name,
-      username: res.user.username,
-      email: res.user.email,
-      shopId: res.user.shop_id || 'SHOP-001',
-      shop: res.shop || null,
-      permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
-      mode: 'mongo',
-    };
-    setUser(createdUser);
-    await syncCloudData({
-      shopId: createdUser.role === 'shopkeeper' ? createdUser.shopId : null,
-      days: 'all',
-    });
-    return createdUser;
-  };
-
-  // Demo fallback login (used when user opens Demo Portal in the corner or when login fails)
-  const login = async ({ role, name, shopId }) => {
-    const chosenShop = shopId || 'SHOP-001';
+  const clearSession = () => {
+    syncSequence.current++;
+    viewerRef.current = null;
     customShopRef.current = null;
     setStoredAuthToken('');
-    setDemoModeActive(true);
-    setUser({
-      role,
-      name,
-      shopId: chosenShop,
-      permissions: ROLE_PERMISSIONS_MAP[role] || [],
-      mode: 'demo',
-    });
-    await syncCloudData({
-      shopId: role === 'shopkeeper' ? chosenShop : null,
-      days: 'all',
-    });
-  };
-
-  const loginWithAwsCredentials = async ({ username, password }) => {
-    const me = await awsSessionLogin(username, password);
-    const rawRole = String(me?.role || '').toLowerCase();
-    const role = rawRole.includes('admin')
-      ? 'admin'
-      : rawRole.includes('tech')
-        ? 'technician'
-        : 'shopkeeper';
-    const shopId = me?.shop_id || (Array.isArray(me?.shop_ids) && me.shop_ids[0]) || 'SHOP-001';
-    setStoredAuthToken('');
-    setDemoModeActive(true);
-    setUser({
-      role,
-      name: me?.username || username,
-      shopId,
-      permissions: ROLE_PERMISSIONS_MAP[role] || [],
-      mode: 'cloud',
-    });
-    await syncCloudData({ shopId: role === 'shopkeeper' ? shopId : null, days: 'all' });
-  };
-
-  const logout = () => {
-    mongoLogout();
-    customShopRef.current = null;
-    setStoredAuthToken('');
-    setDemoModeActive(false);
-    awsSessionLogout();
     setUser(null);
-  };
-
-  const resetLocalOverrides = () => {
-    localStorage.removeItem(REVIEW_STORAGE_KEY);
-    localStorage.removeItem(TICKET_STORAGE_KEY);
+    setRestoreError(false);
+    setReviewError('');
+    savingReviews.current = new Set();
+    setAuthChecking(false);
+    setShops([]);
+    setEvents([]);
+    setTickets([]);
+    setLogs([]);
     setReviewOverrides({});
     setTicketOverrides({});
-    syncCloudData({
-      shopId: user?.role === 'shopkeeper' ? user.shopId : null,
-      days: cloudState.days || 'all',
-      forceRefresh: true,
-    });
+    setCloudState({ loading: false, hasLoadedOnce: false, days: 'all', error: null });
   };
 
-  const updateEventReview = (eventId, reviewStatus) => {
+  const startSession = ({ user: account, shop, token }) => {
+    if (!ROLE_PERMISSIONS_MAP[account?.role] ||
+        (account.role === 'shopkeeper' && !/^SHOP-00[1-8]$/.test(account.shop_id))) {
+      throw new Error('Account needs a valid shop assignment.');
+    }
+    if (token) setStoredAuthToken(token);
+    if (!getStoredAuthToken()) throw new Error('Session storage unavailable.');
+    const viewer = {
+      role: account.role, name: account.name, username: account.username, email: account.email,
+      shopId: account.shop_id, shop: shop || null,
+      permissions: account.permissions || ROLE_PERMISSIONS_MAP[account.role], mode: 'mongo',
+    };
+    customShopRef.current = shop || null;
+    viewerRef.current = viewer;
+    setUser(viewer);
+    setAuthChecking(false);
+    void syncCloudData();
+    return viewer;
+  };
+
+  useEffect(() => {
+    let active = true;
+    const token = getStoredAuthToken();
+    const onStorage = (event) => {
+      if (event.key === 'grobot_auth_token_v1' || event.key == null) window.location.reload();
+    };
+    window.addEventListener('grobot:expired', clearSession);
+    window.addEventListener('storage', onStorage);
+    if (token) {
+      mongoFetchMe().then(result => {
+        if (active && token === getStoredAuthToken()) startSession(result);
+      }).catch(err => {
+        if (!active || token !== getStoredAuthToken()) return;
+        if ([401, 403].includes(err.status)) clearSession();
+        else {
+          setRestoreError(true);
+          setAuthChecking(false);
+        }
+      });
+    } else setAuthChecking(false);
+    return () => {
+      active = false;
+      syncSequence.current++;
+      window.removeEventListener('grobot:expired', clearSession);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const signInWithMongo = async (credentials) => startSession(await mongoSignIn(credentials));
+
+  const logout = () => {
+    mongoLogout().catch(() => {});
+    clearSession();
+  };
+
+  const refreshData = () => syncCloudData({ days: cloudState.days || 'all', forceRefresh: true });
+
+  const savingReviews = useRef(new Set());
+  const [reviewError, setReviewError] = useState('');
+  const updateEventReview = async (eventId, reviewStatus) => {
     if (!hasPermission('review_sightings')) return;
     const norm = normalizeReviewStatus(reviewStatus);
     const evObj = events.find((e) => e.event_id === eventId);
-    if (user?.role === 'shopkeeper' && evObj?.shop_id && evObj.shop_id !== user.shopId) return;
-    setReviewOverrides((prev) => ({ ...prev, [eventId]: norm }));
-    setEvents((prev) =>
-      prev.map((ev) => (ev.event_id === eventId ? { ...ev, review_status: norm } : ev))
-    );
-    saveMongoReview({
-      event_id: eventId,
-      shop_id: evObj?.shop_id || user?.shopId || null,
-      review_status: norm,
-      updated_by: user?.name || 'shopkeeper',
-    }).catch(() => {});
+    if (!evObj || (user.role === 'shopkeeper' && evObj.shop_id !== user.shopId)) return false;
+    const pending = savingReviews.current;
+    if (pending.has(eventId)) return false;
+    pending.add(eventId);
+    setReviewError('');
+    try {
+      const result = await saveMongoReview({
+        event_id: eventId, shop_id: evObj.shop_id, review_status: norm, updated_by: user.name,
+      });
+      if (user !== viewerRef.current) return false;
+      if (!result?.ok) throw new Error('Review failed');
+      setReviewOverrides(prev => ({ ...prev, [eventId]: norm }));
+      setEvents(prev => prev.map(ev => ev.event_id === eventId ? { ...ev, review_status: norm } : ev));
+      return true;
+    } catch {
+      if (user === viewerRef.current) setReviewError('Could not save your review. Please try again.');
+      return false;
+    } finally {
+      pending.delete(eventId);
+    }
   };
 
   const toggleTicketDiagnostic = (ticketId, diagId) => {
@@ -933,16 +839,15 @@ export function GrobotProvider({ children }) {
         ensureEventImage,
         preloadShopImages,
         signInWithMongo,
-        signUpWithMongo,
-        login,
-        loginWithAwsCredentials,
         logout,
-        resetDemoData: resetLocalOverrides,
+        restoreError,
+        refreshData,
         downloadCsvReport,
         shops,
         events,
         tickets,
         logs,
+        reviewError,
         updateEventReview,
         toggleTicketDiagnostic,
         updateTicketStatus,

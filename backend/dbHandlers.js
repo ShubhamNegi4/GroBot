@@ -1,17 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { getDb } from './db.js';
 import { getMailerStatus, sendTechnicianFaultEmail } from './mailer.js';
-import { authenticateRequest, authorizeAction, extractBearerToken } from './auth.js';
+import { authenticateRequest, authorizeAction } from './auth.js';
 
 async function checkMutationAuth(req, requiredPermission, targetShopId = null) {
-  if (!req) return { allowed: true, user: null };
-  const hasBearer = Boolean(extractBearerToken(req));
-  const isDemoHeader = String(req?.headers?.['x-grobot-demo'] || '').toLowerCase() === 'true';
-
-  if (!hasBearer && isDemoHeader) {
-    return { allowed: true, demo: true, user: null };
-  }
-
-  const auth = await authenticateRequest(req);
+  const auth = req?.viewer ? {authenticated:true,user:req.viewer} : await authenticateRequest(req);
   const authz = authorizeAction(auth, requiredPermission, targetShopId);
   if (!authz.authorized) {
     return { allowed: false, status: authz.status, error: authz.error };
@@ -80,7 +73,7 @@ export async function handleGetState(shopId) {
     const ticketQuery = shopId ? { shop_id: shopId } : {};
 
     const [shops, reviews, tickets] = await Promise.all([
-      db.collection('shops').find({}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
+      db.collection('shops').find(shopId ? { shop_id: shopId } : {}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
       db.collection('event_reviews').find(reviewQuery, { projection: { _id: 0 } }).toArray(),
       db
         .collection('fault_tickets')
@@ -107,12 +100,12 @@ export async function handleGetState(shopId) {
 export async function handleBootstrapFromMongo(shopId) {
   try {
     const db = await getDb();
-    const eventFilter = shopId ? { shop_id: shopId } : {};
+
     const [shops, allEvents, reviews, tickets] = await Promise.all([
-      db.collection('shops').find({}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
-      db.collection('pest_events').find({}, { projection: { _id: 0 } }).sort({ observed_at: -1 }).toArray(),
-      db.collection('event_reviews').find({}, { projection: { _id: 0 } }).toArray(),
-      db.collection('fault_tickets').find({}, { projection: { _id: 0 } }).sort({ updated_at: -1 }).toArray(),
+      db.collection('shops').find(shopId ? { shop_id: shopId } : {}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
+      db.collection('pest_events').find(shopId ? { shop_id: shopId } : {}, { projection: { _id: 0 } }).sort({ observed_at: -1 }).toArray(),
+      db.collection('event_reviews').find(shopId ? { shop_id: shopId } : {}, { projection: { _id: 0 } }).toArray(),
+      db.collection('fault_tickets').find(shopId ? { shop_id: shopId } : {}, { projection: { _id: 0 } }).sort({ updated_at: -1 }).toArray(),
     ]);
 
     const scopedEvents = shopId ? allEvents.filter((e) => e.shop_id === shopId) : allEvents;
@@ -178,8 +171,15 @@ export async function handleBootstrapFromMongo(shopId) {
 
 export async function handleSaveReview(payload, req = null) {
   const { event_id, shop_id, review_status, updated_by } = payload || {};
+  if (!['New', 'To Check', 'Checked', 'Incorrect Detection'].includes(review_status)) {
+    return { status: 400, body: { ok: false, error: 'Unsupported review status.' } };
+  }
   if (!event_id || !review_status) {
     return { status: 400, body: { ok: false, error: 'event_id and review_status are required' } };
+  }
+  if (typeof shop_id !== 'string' || typeof event_id !== 'string' ||
+      !event_id.startsWith(shop_id + '-F') || !/^SHOP-[0-9]+-F[0-9]{3,9}$/.test(event_id)) {
+    return { status:400, body:{ ok:false, error:'Sighting and shop must match.' } };
   }
   const guard = await checkMutationAuth(req, 'review_sightings', shop_id || null);
   if (!guard.allowed) {
@@ -263,6 +263,10 @@ export async function handleCreateTicket(payload, req = null) {
   }
 
   const doc = buildTicketDocument(payload);
+  if (guard.user?.role === 'shopkeeper') {
+    doc.ticket_id = 'TKT-' + randomUUID();
+    doc.status = 'Open';
+  }
   let dbSaved = false;
 
   try {

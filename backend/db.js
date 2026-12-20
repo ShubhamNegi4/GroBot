@@ -1,7 +1,7 @@
 import { MongoClient } from 'mongodb';
-import { hashPassword, getPermissionsForRole } from './auth.js';
 
-const DEFAULT_SHOPS = [
+
+export const DEFAULT_SHOPS = [
   { shop_id: 'SHOP-001', name: 'Lakshmi Kirana & General Store', owner: 'Ramesh Nair', area: 'Indiranagar Cluster' },
   { shop_id: 'SHOP-002', name: 'Annapurna Provision Mart', owner: 'Suresh Gupta', area: 'Koramangala Cluster' },
   { shop_id: 'SHOP-003', name: 'Ganesh Super Bazar', owner: 'Mahesh Kulkarni', area: 'Jayanagar Cluster' },
@@ -57,61 +57,7 @@ export async function getDb() {
         .catch(() => {});
     }
 
-    // Seed default role users from .env if empty (with hashed default password)
-    const userCount = await db.collection('users').countDocuments();
-    if (userCount === 0) {
-      const now = new Date().toISOString();
-      const defaultPwdHash = hashPassword(process.env.DEFAULT_SEED_PASSWORD || 'Grobot@123');
-      const seedUsers = [
-        {
-          user_id: 'USR-ADMIN-01',
-          username: process.env.ADMIN_USERNAME || 'admin',
-          name: process.env.ADMIN_NAME || 'Shubham Negi',
-          email: process.env.ADMIN_EMAIL || 'admin@grobot.retail',
-          role: 'admin',
-          shop_id: null,
-          permissions: getPermissionsForRole('admin'),
-          password_hash: defaultPwdHash,
-          is_active: true,
-          created_at: now,
-          updated_at: now,
-        },
-        {
-          user_id: 'USR-TECH-01',
-          username: 'tech01',
-          name: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
-          email: process.env.DEFAULT_TECHNICIAN_EMAIL || 'tech01@grobot.retail',
-          phone: process.env.DEFAULT_TECHNICIAN_PHONE || '',
-          role: 'technician',
-          shop_id: null,
-          permissions: getPermissionsForRole('technician'),
-          password_hash: defaultPwdHash,
-          is_active: true,
-          created_at: now,
-          updated_at: now,
-        },
-        ...DEFAULT_SHOPS.map((s) => ({
-          user_id: `USR-${s.shop_id}`,
-          username: s.shop_id.toLowerCase(),
-          name:
-            s.shop_id === (process.env.DEFAULT_SHOP_ID || 'SHOP-001')
-              ? process.env.DEFAULT_SHOPKEEPER_NAME || s.owner
-              : s.owner,
-          email:
-            s.shop_id === (process.env.DEFAULT_SHOP_ID || 'SHOP-001')
-              ? process.env.DEFAULT_SHOPKEEPER_EMAIL || `${s.shop_id.toLowerCase()}@grobot.retail`
-              : `${s.shop_id.toLowerCase()}@grobot.retail`,
-          role: 'shopkeeper',
-          shop_id: s.shop_id,
-          permissions: getPermissionsForRole('shopkeeper'),
-          password_hash: defaultPwdHash,
-          is_active: true,
-          created_at: now,
-          updated_at: now,
-        })),
-      ];
-      await db.collection('users').insertMany(seedUsers).catch(() => {});
-    }
+    // Accounts are provisioned explicitly with individual credentials.
   }
 
   return db;

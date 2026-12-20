@@ -1,12 +1,14 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { GrobotProvider, useGrobot } from './context/GrobotContext';
 import LoginView from './components/LoginView';
-import ShopkeeperPortal from './portals/ShopkeeperPortal';
-import AdminPortal from './portals/AdminPortal';
-import TechnicianPortal from './portals/TechnicianPortal';
+
+// Keep role-specific charts and tools off the initial sign-in path.
+const ShopkeeperPortal = lazy(() => import('./portals/ShopkeeperPortal'));
+const AdminPortal = lazy(() => import('./portals/AdminPortal'));
+const TechnicianPortal = lazy(() => import('./portals/TechnicianPortal'));
 
 function GrobotRouter() {
-  const { user, authChecking } = useGrobot();
+  const { user, authChecking, restoreError, logout } = useGrobot();
 
   if (authChecking) {
     return (
@@ -18,6 +20,15 @@ function GrobotRouter() {
         </div>
       </div>
     );
+  }
+
+  if (restoreError) {
+    return <main className="shop-login"><section className="card" role="alert">
+      <h1>Couldn’t reconnect</h1>
+      <p>Your session is still saved. Check your connection and try again.</p>
+      <button onClick={() => window.location.reload()}>Retry</button>
+      <button onClick={logout}>Sign out</button>
+    </section></main>;
   }
 
   if (!user) {
@@ -38,7 +49,9 @@ function GrobotRouter() {
 export default function App() {
   return (
     <GrobotProvider>
-      <GrobotRouter />
+      <Suspense fallback={<main className="shop-login" role="status">Opening your dashboard…</main>}>
+        <GrobotRouter />
+      </Suspense>
     </GrobotProvider>
   );
 }

@@ -1,3 +1,4 @@
+import { confidenceText } from '../utils/sighting';
 import React, { useMemo, useState } from 'react';
 import {
   Globe,
@@ -409,7 +410,7 @@ export default function AdminPortal() {
                         {ev.shop_id} · {sp ? `${sp.emoji} ${sp.label}` : ev.event_id}
                       </div>
                       <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                        {ev.event_id} · {Math.round((ev.confidence || 0.9) * 100)}%
+                        {ev.event_id} · {confidenceText(ev)}
                       </div>
                     </div>
                   );
@@ -473,7 +474,7 @@ export default function AdminPortal() {
                         <td>
                           {sp ? `${sp.emoji} ${sp.label}` : <span className="badge badge-neutral">Other</span>}
                         </td>
-                        <td className="mono">{(ev.confidence * 100).toFixed(1)}%</td>
+                        <td className="mono">{confidenceText(ev)}</td>
                         <td className="mono" style={{ fontSize: '12px' }}>
                           {ev.observed_at?.replace('T', ' ').slice(0, 19)}
                         </td>
@@ -665,7 +666,7 @@ export default function AdminPortal() {
                 <div className="card-title">
                   {selectedEvent.shop_id} · {selectedEvent.event_id}
                 </div>
-                <div className="card-desc mono">{selectedEvent.event_key}</div>
+                <div className="card-desc">ML confidence · {confidenceText(selectedEvent)}</div>
               </div>
               <button
                 type="button"

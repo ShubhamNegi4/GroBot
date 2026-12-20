@@ -41,8 +41,7 @@ function getSigningSecret() {
   if (process.env.AUTH_JWT_SECRET && process.env.AUTH_JWT_SECRET.trim().length >= 16) {
     return process.env.AUTH_JWT_SECRET.trim();
   }
-  const seed = `${process.env.MONGODB_URI || 'grobot'}:${process.env.GROBOT_API_TOKEN || 'secret'}`;
-  return crypto.createHash('sha256').update(seed).digest('hex');
+  throw new Error('Configure AUTH_JWT_SECRET before enabling login.');
 }
 
 function getTokenTtlSeconds() {
@@ -64,7 +63,7 @@ export function sanitizeUser(doc) {
     email: doc.email,
     phone: doc.phone || '',
     role,
-    shop_id: role === 'shopkeeper' ? doc.shop_id || 'SHOP-001' : null,
+    shop_id: role === 'shopkeeper' ? doc.shop_id || null : null,
     permissions: getPermissionsForRole(role),
     is_active: doc.is_active !== false,
     created_at: doc.created_at || null,
@@ -116,6 +115,7 @@ export function signAuthToken(userDoc) {
   const payload = base64UrlEncode(
     JSON.stringify({
       sub: safe.user_id,
+      version: userDoc.session_version || 0,
       username: safe.username,
       email: safe.email,
       name: safe.name,
@@ -365,6 +365,19 @@ export async function handleSignUp(payload, clientKey = 'global') {
   }
 }
 
+export function demoEnabled() {
+  return process.env.GROBOT_SHOP_DEMO === '1' &&
+    process.env.MONGODB_DB === 'grobot_shop_demo' &&
+    (process.env.VERCEL_ENV ? process.env.VERCEL_ENV === 'preview' || process.env.VERCEL_ENV === 'development'
+      : process.env.NODE_ENV !== 'production');
+}
+
+function enabledAccount(account) {
+  return !account.demo_only || (demoEnabled() && account.role === 'shopkeeper' &&
+    /^SHOP-00[1-8]$/.test(account.shop_id) &&
+    account.username === 'shop' + Number(account.shop_id.slice(-3)));
+}
+
 export async function handleSignIn(payload, clientKey = 'global') {
   const rate = checkAuthRateLimit(`signin:${clientKey}`);
   if (!rate.allowed) {
@@ -394,6 +407,13 @@ export async function handleSignIn(payload, clientKey = 'global') {
       return { status: 401, body: { ok: false, error: 'Invalid username/email or password.' } };
     }
 
+    // Selection is a consistency check. Permissions always come from the account.
+    if (!enabledAccount(userDoc) ||
+        (payload.role != null && payload.role !== userDoc.role) ||
+        (payload.shop_id != null && payload.shop_id !== userDoc.shop_id) ||
+        (userDoc.demo_only && (payload.role !== 'shopkeeper' || payload.shop_id !== userDoc.shop_id))) {
+      return { status: 401, body: { ok: false, error: 'Check the selected role, store and credentials.' } };
+    }
     if (userDoc.is_active === false) {
       return { status: 403, body: { ok: false, error: 'This account has been deactivated.' } };
     }
@@ -409,16 +429,8 @@ export async function handleSignIn(payload, clientKey = 'global') {
       };
     }
 
-    // Backfill hash if a pre-seeded account has not been initialized yet
-    let storedHash = userDoc.password_hash;
-    if (!storedHash) {
-      const fallbackSeedPwd = process.env.DEFAULT_SEED_PASSWORD || 'Grobot@123';
-      storedHash = hashPassword(fallbackSeedPwd);
-      await db.collection('users').updateOne(
-        { username: userDoc.username },
-        { $set: { password_hash: storedHash, permissions: getPermissionsForRole(userDoc.role) } }
-      );
-    }
+    const storedHash = userDoc.password_hash;
+    if (!storedHash) return { status: 403, body: { ok:false, error:'Ask the administrator to activate your account.' } };
 
     const passwordOk = verifyPassword(password, storedHash);
     if (!passwordOk) {
@@ -495,7 +507,7 @@ export async function handleSignIn(payload, clientKey = 'global') {
   }
 }
 
-export async function authenticateRequest(req, { requireMongoLookup = false } = {}) {
+export async function authenticateRequest(req, { requireMongoLookup = true } = {}) {
   const token = extractBearerToken(req);
   if (!token) {
     return { authenticated: false, status: 401, error: 'Authentication required' };
@@ -523,6 +535,9 @@ export async function authenticateRequest(req, { requireMongoLookup = false } = 
     );
     if (!userDoc) {
       return { authenticated: false, status: 401, error: 'User account not found.' };
+    }
+    if (!enabledAccount(userDoc) || (decoded.version || 0) !== (userDoc.session_version || 0) || decoded.sub !== (userDoc.user_id || userDoc.username)) {
+      return { authenticated: false, status: 401, error: 'Session expired.' };
     }
     if (userDoc.is_active === false) {
       return { authenticated: false, status: 403, error: 'User account is disabled.' };

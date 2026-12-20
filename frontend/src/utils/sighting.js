@@ -1,0 +1,18 @@
+export function mlScore(event) {
+  if (String(event?.detection_mode).toUpperCase() !== 'ML') return null;
+  const raw = event.confidence;
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim())) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
+}
+export function confidenceText(event) {
+  const score = mlScore(event);
+  return score == null ? 'Unavailable' : score.toLocaleString('en-IN', {
+    style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+}
+export function captureSource(event) {
+  if (event?.data_source === 'ESP32') return 'ESP32 camera';
+  if (event?.data_source === 'SIMULATED' || event?.is_test_record) return 'Simulated capture';
+  return 'Source unrecorded';
+}

@@ -1,49 +1,52 @@
 const BACKEND_ORIGIN = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/+$/, '');
 const CLOUD_PROXY = `${BACKEND_ORIGIN}/cloud-api`;
-const SESSION_PROXY = `${BACKEND_ORIGIN}/grobot-api`;
 const DB_PROXY = `${BACKEND_ORIGIN}/db-api`;
 
-function getProxySid() {
-  const key = 'grobot_proxy_sid';
-  let sid = sessionStorage.getItem(key);
-  if (!sid) {
-    sid = `sid_${Math.random().toString(36).slice(2)}_${Date.now()}`;
-    sessionStorage.setItem(key, sid);
+async function authorizedFetch(url, options = {}) {
+  const token = getStoredAuthToken();
+  if (!token) throw new Error('Please sign in.');
+  const res = await fetch(url, {
+    ...options, headers: { ...options.headers, Authorization: 'Bearer ' + token },
+  });
+  if (res.status === 401 && token === getStoredAuthToken()) {
+    window.dispatchEvent(new Event('grobot:expired'));
   }
-  return sid;
+  return res;
 }
 
-async function cloudFetchJson(path, retries = 2) {
-  let lastErr = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+// The proxy already retries throttled requests. Only retry a dropped connection
+// once here, and share simultaneous reads of the same resource.
+const pendingReads = new Map();
+
+async function readCloud(path) {
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const res = await fetch(`${CLOUD_PROXY}${path}`, {
+      const res = await authorizedFetch(CLOUD_PROXY + path, {
         headers: { Accept: 'application/json' },
+        signal: controller.signal,
       });
-      if (res.ok) {
-        return await res.json();
-      }
-      const text = await res.text().catch(() => '');
-      lastErr = new Error(`${path} HTTP ${res.status}: ${text || res.statusText}`);
-      if ((res.status === 503 || res.status === 429) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
-        continue;
-      }
-      throw lastErr;
+      if (!res.ok) throw new Error(path + ' HTTP ' + res.status);
+      return await res.json();
     } catch (err) {
-      lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
-        continue;
-      }
-      throw lastErr;
+      if (attempt || err.name !== 'TypeError' || controller.signal.aborted) throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
-  throw lastErr;
+}
+
+function cloudFetchJson(path) {
+  const key = JSON.stringify([getStoredAuthToken(), path]);
+  if (!pendingReads.has(key)) {
+    pendingReads.set(key, readCloud(path).finally(() => pendingReads.delete(key)));
+  }
+  return pendingReads.get(key);
 }
 
 /**
- * Runs async tasks with bounded concurrency (max 2 at a time) to avoid
+ * Runs async tasks with bounded concurrency to avoid
  * overwhelming AWS Lambda / DynamoDB read throughput.
  */
 async function runWithConcurrency(tasks, concurrency = 2) {
@@ -66,89 +69,90 @@ async function runWithConcurrency(tasks, concurrency = 2) {
   return results;
 }
 
-export async function fetchShopImages(shopId, limit = 100) {
+export async function fetchShopImages(shopId, limit = 100, target = null) {
   if (!shopId) return [];
-  const res = await cloudFetchJson(
-    `/images?shop_id=${encodeURIComponent(shopId)}&limit=${limit}&offset=0`
-  );
-  return res?.items || [];
+  const items = [];
+  let offset = 0;
+  do {
+    const page = await cloudFetchJson(
+      `/images?shop_id=${encodeURIComponent(shopId)}&limit=${limit}&offset=${offset}`
+    );
+    items.push(...(page?.items || []));
+    if (!target || items.some(row => row.event_id === target)) break;
+    const next = Number(page?.next_offset);
+    if (!Number.isSafeInteger(next) || next <= offset || next >= page.total) break;
+    offset = next;
+  } while (true);
+  return items;
 }
 
-export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = false } = {}) {
-  const shopParam = shopId ? `shop_id=${encodeURIComponent(shopId)}&` : '';
+export async function fetchAllCloudData({
+  shopId, days = 'all', forceRefresh = false,
+} = {}) {
+  const shopParam = shopId ? 'shop_id=' + encodeURIComponent(shopId) + '&' : '';
   const nocache = forceRefresh ? '&nocache=1' : '';
-  const nocacheOnly = forceRefresh ? '?nocache=1' : '';
+  const query = shopId ? '?' + shopParam + 'limit=100' + nocache : forceRefresh ? '?nocache=1' : '';
+  const globalView = !shopId;
 
-  const tasks = [
-    () => cloudFetchJson(`/shops${nocacheOnly}`),
-    () => cloudFetchJson(`/summary?days=${encodeURIComponent(days)}${nocache}`),
-    () => cloudFetchJson(`/diagnostics?days=${encodeURIComponent(days)}${nocache}`),
-    () =>
-      shopId
-        ? cloudFetchJson(`/diagnostics?shop_id=${encodeURIComponent(shopId)}&days=${encodeURIComponent(days)}${nocache}`)
-        : Promise.resolve(null),
-    () => cloudFetchJson(`/events?${shopParam}limit=100&offset=0${nocache}`),
-    () =>
-      cloudFetchJson(
-        `/images?shop_id=${encodeURIComponent(shopId || 'SHOP-001')}&limit=100&offset=0${nocache}`
-      ),
-    () =>
-      !shopId
-        ? cloudFetchJson(`/images?shop_id=SHOP-002&limit=50&offset=0${nocache}`)
-        : Promise.resolve(null),
-    () => cloudFetchJson(`/faults${nocacheOnly}`),
-    () => cloudFetchJson(`/device-health${nocacheOnly}`),
-  ];
-
-  const [
-    shopsRes,
-    summaryRes,
-    globalDiagRes,
-    shopDiagRes,
-    eventsPage0,
-    imagesPageA,
-    imagesPageB,
-    faultsRes,
-    healthRes,
-  ] = await runWithConcurrency(tasks, 2);
+  // Store charts use scoped events. Reserve global reads for staff.
+  const tasks = {
+    ...(!shopId && { summary: '/summary?days=' + encodeURIComponent(days) + nocache }),
+    faults: '/faults' + query,
+    events: '/events?' + shopParam + 'limit=100&offset=0' + nocache,
+    images: '/images?shop_id=' + encodeURIComponent(shopId || 'SHOP-001') + '&limit=100&offset=0' + nocache,
+    health: '/device-health' + query,
+    ...(globalView && {
+      shops: '/shops' + query,
+      diagnostics: '/diagnostics?days=' + encodeURIComponent(days) + nocache,
+      otherImages: '/images?shop_id=SHOP-002&limit=50&offset=0' + nocache,
+    }),
+  };
+  const names = Object.keys(tasks);
+  const results = await runWithConcurrency(
+    names.map((name) => () => cloudFetchJson(tasks[name])),
+    shopId ? 4 : 3
+  );
+  const pages = Object.fromEntries(names.map((name, idx) => [name, results[idx]]));
 
   const warnings = [];
   const valOrWarn = (r, label) => {
+    if (!r) return null;
     if (r.status === 'fulfilled') return r.value;
     warnings.push(`${label}: ${r.reason?.message || 'unavailable'}`);
     return null;
   };
 
-  const shopsData = valOrWarn(shopsRes, 'shops');
-  const summaryData = valOrWarn(summaryRes, 'summary');
-  const globalDiagData = valOrWarn(globalDiagRes, 'diagnostics');
-  const shopDiagData = valOrWarn(shopDiagRes, 'shop diagnostics');
-  const eventsData = valOrWarn(eventsPage0, 'events');
-  const imagesDataA = valOrWarn(imagesPageA, 'images');
-  const imagesDataB = valOrWarn(imagesPageB, 'images-b');
-  const faultsData = valOrWarn(faultsRes, 'faults');
-  const healthData = valOrWarn(healthRes, 'device-health');
+  const shopsData = valOrWarn(pages.shops, 'shops');
+  const summaryData = valOrWarn(pages.summary, 'summary');
+  const globalDiagData = valOrWarn(pages.diagnostics, 'diagnostics');
+  const eventsData = valOrWarn(pages.events, 'events');
+  const imagesDataA = valOrWarn(pages.images, 'images');
+  const imagesDataB = valOrWarn(pages.otherImages, 'images-b');
+  const faultsData = valOrWarn(pages.faults, 'faults');
+  const healthData = valOrWarn(pages.health, 'device-health');
 
-  // If events has more than 100 items, fetch up to 2 additional pages gently (300 most recent)
+  // Read remaining pages for this shop without a global scan.
   const eventsList = [...(eventsData?.items || [])];
   const totalEventsCount = eventsData?.total ?? eventsList.length;
   if (eventsData?.next_offset != null && totalEventsCount > 100) {
-    const extraTasks = [100, 200]
+    const extraTasks = Array.from({ length: Math.ceil(totalEventsCount / 100) - 1 }, (_, i) => 100 * (i + 1))
       .filter((off) => off < totalEventsCount)
       .map((off) => () => cloudFetchJson(`/events?${shopParam}limit=100&offset=${off}${nocache}`));
     const extraResults = await runWithConcurrency(extraTasks, 2);
     extraResults.forEach((r) => {
-      if (r.status === 'fulfilled' && Array.isArray(r.value?.items)) {
-        eventsList.push(...r.value.items);
+      if (r.status !== 'fulfilled' || !Array.isArray(r.value?.items)) {
+        throw new Error('Incomplete sighting history. Please refresh.');
       }
+      eventsList.push(...r.value.items);
     });
   }
 
   return {
-    shops: shopsData?.shops || [],
+    shops: shopsData?.shops || Object.keys(summaryData?.by_shop || {}),
+    eventsLoaded: Array.isArray(eventsData?.items),
     summary: summaryData,
     globalDiagnostics: globalDiagData,
-    shopDiagnostics: shopDiagData || globalDiagData,
+    shopDiagnostics: globalDiagData,
     events: eventsList,
     eventsTotal: totalEventsCount,
     images: [...(imagesDataA?.items || []), ...(imagesDataB?.items || [])],
@@ -158,34 +162,7 @@ export async function fetchAllCloudData({ shopId, days = 'all', forceRefresh = f
   };
 }
 
-export async function awsSessionLogin(username, password) {
-  const body = new URLSearchParams({ username, password });
-  const res = await fetch(`${SESSION_PROXY}/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'x-grobot-proxy-sid': getProxySid(),
-    },
-    body: body.toString(),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || `Login failed (HTTP ${res.status})`);
-  }
-  return data.user;
-}
-
-export async function awsSessionLogout() {
-  await fetch(`${SESSION_PROXY}/logout`, {
-    headers: { 'x-grobot-proxy-sid': getProxySid() },
-  }).catch(() => {});
-}
-
-// --- Node.js + MongoDB Backend Client ---
-
 const AUTH_TOKEN_KEY = 'grobot_auth_token_v1';
-const DEMO_MODE_KEY = 'grobot_demo_mode_v1';
-
 export function getStoredAuthToken() {
   try {
     return localStorage.getItem(AUTH_TOKEN_KEY) || '';
@@ -203,54 +180,21 @@ export function setStoredAuthToken(token) {
   }
 }
 
-export function setDemoModeActive(active) {
-  try {
-    if (active) sessionStorage.setItem(DEMO_MODE_KEY, '1');
-    else sessionStorage.removeItem(DEMO_MODE_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-export function getDemoModeActive() {
-  try {
-    return sessionStorage.getItem(DEMO_MODE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
 export function getAuthHeaders() {
   const headers = { 'Content-Type': 'application/json' };
   const token = getStoredAuthToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
-  } else if (getDemoModeActive()) {
-    headers['x-grobot-demo'] = 'true';
   }
   return headers;
 }
 
-export async function mongoSignUp(payload) {
-  const res = await fetch(`${DB_PROXY}/auth/signup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    const err = new Error(data.error || `Sign up failed (HTTP ${res.status})`);
-    err.mongoUnavailable = Boolean(data.mongoUnavailable || res.status === 503);
-    throw err;
-  }
-  return data;
-}
-
-export async function mongoSignIn({ identifier, password }) {
+export async function mongoSignIn({ identifier, password, role, shop_id }) {
   const res = await fetch(`${DB_PROXY}/auth/signin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier, password }),
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ identifier, password, role, shop_id }),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -259,6 +203,10 @@ export async function mongoSignIn({ identifier, password }) {
     err.status = res.status;
     throw err;
   }
+  if (!data.token || data.user?.role !== role ||
+      (role === 'shopkeeper' && (!shop_id || data.user.shop_id !== shop_id))) {
+    throw Object.assign(new Error('Unexpected account or store.'), { status: 401 });
+  }
   return data;
 }
 
@@ -266,11 +214,12 @@ export async function mongoFetchMe() {
   const token = getStoredAuthToken();
   if (!token) return null;
   const res = await fetch(`${DB_PROXY}/auth/me`, {
+    signal: AbortSignal.timeout(12000),
     headers: { Authorization: `Bearer ${token}` },
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Session expired');
+    throw Object.assign(new Error(data.error || 'Session unavailable'), { status: res.status });
   }
   return { user: data.user, shop: data.shop || null };
 }
@@ -285,25 +234,26 @@ export async function mongoLogout() {
 }
 
 export async function mongoListUsers() {
-  const res = await fetch(`${DB_PROXY}/auth/users`, {
+  const res = await authorizedFetch(`${DB_PROXY}/auth/users`, {
     headers: getAuthHeaders(),
   });
   return res.json();
 }
 
 export async function fetchWorkflowConfig() {
-  const res = await fetch(`${DB_PROXY}/config`);
+  const res = await authorizedFetch(`${DB_PROXY}/config`, { signal: AbortSignal.timeout(6000) });
   return res.json();
 }
 
 export async function fetchMongoHealth() {
-  const res = await fetch(`${DB_PROXY}/health`);
+  const res = await authorizedFetch(`${DB_PROXY}/health`);
   return res.json();
 }
 
 export async function fetchMongoState(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-  const res = await fetch(`${DB_PROXY}/state${qs}`, {
+  const res = await authorizedFetch(`${DB_PROXY}/state${qs}`, {
+    signal: AbortSignal.timeout(8000),
     headers: getAuthHeaders(),
   });
   return res.json();
@@ -311,23 +261,25 @@ export async function fetchMongoState(shopId = null) {
 
 export async function fetchMongoBootstrap(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-  const res = await fetch(`${DB_PROXY}/bootstrap${qs}`, {
+  const res = await authorizedFetch(`${DB_PROXY}/bootstrap${qs}`, {
+    signal: AbortSignal.timeout(8000),
     headers: getAuthHeaders(),
   });
   return res.json();
 }
 
 export async function saveMongoReview({ event_id, shop_id, review_status, updated_by }) {
-  const res = await fetch(`${DB_PROXY}/reviews`, {
+  const res = await authorizedFetch(`${DB_PROXY}/reviews`, {
     method: 'POST',
     headers: getAuthHeaders(),
+    signal: AbortSignal.timeout(10000),
     body: JSON.stringify({ event_id, shop_id, review_status, updated_by }),
   });
   return res.json();
 }
 
 export async function createMongoTicket(ticket) {
-  const res = await fetch(`${DB_PROXY}/tickets`, {
+  const res = await authorizedFetch(`${DB_PROXY}/tickets`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(ticket),
@@ -336,7 +288,7 @@ export async function createMongoTicket(ticket) {
 }
 
 export async function updateMongoTicket(ticketId, patch) {
-  const res = await fetch(`${DB_PROXY}/tickets/${encodeURIComponent(ticketId)}`, {
+  const res = await authorizedFetch(`${DB_PROXY}/tickets/${encodeURIComponent(ticketId)}`, {
     method: 'PATCH',
     headers: getAuthHeaders(),
     body: JSON.stringify(patch),
@@ -345,7 +297,7 @@ export async function updateMongoTicket(ticketId, patch) {
 }
 
 export async function syncMongoAwsSnapshot({ events, faults }) {
-  const res = await fetch(`${DB_PROXY}/sync-aws`, {
+  const res = await authorizedFetch(`${DB_PROXY}/sync-aws`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ events, faults }),
@@ -354,7 +306,7 @@ export async function syncMongoAwsSnapshot({ events, faults }) {
 }
 
 export async function notifyTechnicianFaults({ faults, trigger = 'auto' }) {
-  const res = await fetch(`${DB_PROXY}/notify-faults`, {
+  const res = await authorizedFetch(`${DB_PROXY}/notify-faults`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ faults, trigger }),

@@ -1,3 +1,4 @@
+import { authorize, limitResponse } from '../access.js';
 const DEFAULT_AWS_BASE = 'https://xtcr07t17c.execute-api.ap-southeast-2.amazonaws.com';
 const cloudCache = new Map();
 const CACHE_TTL_MS = 30 * 1000;
@@ -38,8 +39,12 @@ export default async function handler(req, res) {
 
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const subPath = (urlObj.searchParams.get('__path') || '').replace(/^\/+/, '');
-    urlObj.searchParams.delete('__path');
 
+    res.setHeader('Cache-Control', 'private, no-store');
+    urlObj.searchParams.delete('__path');
+    const result = await authorize(req, 'cloud', subPath, urlObj.searchParams);
+    if (result.error) return res.status(result.status).json({ok:false,error:result.error});
+    req.viewer = result.user;
     const bypassCache = urlObj.searchParams.get('nocache') === '1';
     urlObj.searchParams.delete('nocache');
 
@@ -53,7 +58,7 @@ export default async function handler(req, res) {
         res.status(cached.status);
         res.setHeader('Content-Type', cached.contentType);
         res.setHeader('X-Grobot-Cache', 'HIT');
-        res.send(cached.body);
+        res.send(limitResponse(req.viewer, cached.body));
         return;
       }
     }
@@ -75,7 +80,7 @@ export default async function handler(req, res) {
     res.status(upstream.status);
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Grobot-Cache', 'MISS');
-    res.send(body);
+    res.send(upstream.ok ? limitResponse(req.viewer, body) : Buffer.from('{}'));
   } catch (err) {
     res.status(502).json({
       ok: false,

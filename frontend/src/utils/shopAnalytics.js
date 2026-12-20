@@ -596,7 +596,7 @@ export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, period
 export function computeInspectionProgress(eventsList) {
   const total = eventsList.length;
   const defs = [
-    { key: 'New', label: 'New', plural: 'New', color: '#ef4444', bg: '#fef2f2', border: '#fecaca' },
+    { key: 'New', label: 'Needs review', plural: 'Needs review', color: '#ef4444', bg: '#fef2f2', border: '#fecaca' },
     { key: 'To Check', label: 'To Check', plural: 'To Check', color: '#f59e0b', bg: '#fffbeb', border: '#fde68a' },
     { key: 'Checked', label: 'Checked', plural: 'Checked', color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
     {

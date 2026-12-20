@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut, RotateCcw, Menu, X, RefreshCw } from 'lucide-react';
+import { LogOut, RotateCcw, Menu, X } from 'lucide-react';
 import { useGrobot } from '../context/GrobotContext';
 
 export default function AppShell({
@@ -12,7 +12,7 @@ export default function AppShell({
   onRetrySync,
   children,
 }) {
-  const { user, cloudState, logout, resetDemoData, shops, login } = useGrobot();
+  const { user, cloudState, reviewError, logout, refreshData, shops } = useGrobot();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
 
@@ -25,15 +25,6 @@ export default function AppShell({
   const currentShop = shops.find((s) => s.shop_id === user?.shopId);
   const initials = (user?.name || 'G').charAt(0).toUpperCase();
 
-  const handleQuickSwitch = (nextRole) => {
-    const defaults = {
-      shopkeeper: { name: currentShop?.owner || 'Ramesh Nair', shopId: user?.shopId || 'SHOP-001' },
-      admin: { name: 'Shubham Negi', shopId: 'SHOP-001' },
-      technician: { name: 'Karthik Rao', shopId: 'SHOP-001' },
-    };
-    login({ role: nextRole, ...defaults[nextRole] });
-  };
-
   const handleHamburgerClick = () => {
     if (window.innerWidth <= 820) {
       setMobileOpen((prev) => !prev);
@@ -45,7 +36,7 @@ export default function AppShell({
   const isConnected = cloudState.hasLoadedOnce && !cloudState.error && !cloudState.loading;
 
   return (
-    <div className={`app-shell ${desktopCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`app-shell ${user.role === 'shopkeeper' ? 'shop-scoped' : ''} ${desktopCollapsed ? 'sidebar-collapsed' : ''}`}>
       <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
         <div
           className="sidebar-brand"
@@ -105,36 +96,17 @@ export default function AppShell({
             );
           })}
 
-          {/* Switch Portal: available only to Admins or non-shopkeepers in Demo mode */}
-          {!desktopCollapsed &&
-            (user?.permissions?.includes('switch_portal') ||
-              (user?.mode === 'demo' && user?.role !== 'shopkeeper')) && (
-            <>
-              <div className="nav-section-title" style={{ marginTop: '14px' }}>
-                Switch Portal
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                {[
-                  { id: 'admin', label: 'Admin View' },
-                  { id: 'technician', label: 'Technician View' },
-                ].map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className={`sidebar-switch-btn ${user?.role === r.id ? 'current' : ''}`}
-                    onClick={() => handleQuickSwitch(r.id)}
-                  >
-                    <RefreshCw size={13} />
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
         </nav>
 
         <div className="sidebar-footer">
-          {!desktopCollapsed && (
+          {!desktopCollapsed && user.role === 'shopkeeper' && (
+            <div style={{ color: 'white', lineHeight: 1.7 }}>
+              <strong>{currentShop?.name || user.shop?.name || user.shopId}</strong>
+              <div>{user.shopId} · Store owner</div>
+              <small>{user.shopId === 'SHOP-001' ? 'ESP32 camera' : 'Simulated store data'}</small>
+            </div>
+          )}
+          {!desktopCollapsed && (user.role !== 'shopkeeper' || cloudState.loading || cloudState.archived || cloudState.error) && (
             <>
               <div
                 style={{
@@ -171,7 +143,7 @@ export default function AppShell({
                     : cloudState.error
                       ? 'Unable to load data'
                       : isConnected
-                        ? 'Cloud Connected'
+                        ? (cloudState.archived ? 'Showing saved records' : 'Cloud connected')
                         : 'Connecting...'}
                 </span>
               </div>
@@ -188,7 +160,7 @@ export default function AppShell({
             <button
               type="button"
               className="sidebar-footer-btn"
-              onClick={resetDemoData}
+              onClick={refreshData}
               title="Refresh data"
             >
               <RotateCcw size={13} />
@@ -196,7 +168,7 @@ export default function AppShell({
             </button>
             <button type="button" className="sidebar-footer-btn" onClick={logout} title="Sign Out">
               <LogOut size={13} />
-              {!desktopCollapsed && <span>Sign Out</span>}
+              {!desktopCollapsed && <span>Sign out</span>}
             </button>
           </div>
         </div>
@@ -222,7 +194,7 @@ export default function AppShell({
 
           <div className="topbar-actions">
             {topbarRight}
-            <div className="user-chip">
+            {user.role !== 'shopkeeper' && <div className="user-chip">
               <div className="user-avatar">{initials}</div>
               <div style={{ lineHeight: 1.25 }}>
                 <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -232,11 +204,13 @@ export default function AppShell({
                   {roleLabels[user?.role]}
                 </div>
               </div>
-            </div>
+            </div>}
           </div>
         </header>
 
         <main className="page-content">
+          {reviewError && <p role="alert">{reviewError}</p>}
+          {cloudState.partial && <p role="status">Some records could not load. Refresh to retry.</p>}
           {cloudState.error && (
             <div className="fault-banner" style={{ padding: '14px 18px' }}>
               <div className="fault-banner-left">
@@ -248,7 +222,7 @@ export default function AppShell({
               <button
                 type="button"
                 className="btn btn-danger btn-sm"
-                onClick={() => (onRetrySync ? onRetrySync() : resetDemoData())}
+                onClick={() => (onRetrySync ? onRetrySync() : refreshData())}
               >
                 Retry
               </button>

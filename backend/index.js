@@ -1,3 +1,4 @@
+import { gate, limitResponse } from './access.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -51,7 +52,7 @@ app.use((req, res, next) => {
   }
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-grobot-proxy-sid, x-grobot-demo');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -65,22 +66,21 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: false }));
 
-const sessionJar = new Map();
+
 
 // Health check for Render / Railway / Vercel
 app.get('/', (_req, res) => {
   res.json({ ok: true, service: 'grobot-backend', status: 'running' });
 });
 
-app.get('/health', async (_req, res) => {
-  const db = await handleDbHealth();
-  res.status(200).json({ ok: true, service: 'grobot-backend', mongo: db.body });
-});
+app.get('/health', (_req, res) => res.json({ok:true}));
 
 // --- MongoDB Routes (both /api/db/* and /db-api/* aliases supported) ---
 const dbRouter = express.Router();
+dbRouter.use(gate('db'));
 
-dbRouter.get('/config', (_req, res) => {
+dbRouter.get('/config', (req, res) => {
+  if (req.viewer?.role === 'shopkeeper') return res.json({ok:true,maintenance:handleGetConfig().body.maintenance});
   const out = handleGetConfig();
   res.status(out.status).json(out.body);
 });
@@ -91,13 +91,13 @@ dbRouter.get('/health', async (_req, res) => {
 });
 
 dbRouter.get('/state', async (req, res) => {
-  const shopId = req.query.shop_id ? String(req.query.shop_id) : null;
+  const shopId = req.viewer?.role === 'shopkeeper' ? req.viewer.shop_id : req.query.shop_id ? String(req.query.shop_id) : null;
   const out = await handleGetState(shopId);
   res.status(out.status).json(out.body);
 });
 
 dbRouter.get('/bootstrap', async (req, res) => {
-  const shopId = req.query.shop_id ? String(req.query.shop_id) : null;
+  const shopId = req.viewer?.role === 'shopkeeper' ? req.viewer.shop_id : req.query.shop_id ? String(req.query.shop_id) : null;
   const out = await handleBootstrapFromMongo(shopId);
   res.status(out.status).json(out.body);
 });
@@ -175,7 +175,7 @@ async function fetchUpstreamWithRetry(targetUrl, apiToken, retries = 2) {
   return lastRes;
 }
 
-app.use('/cloud-api', async (req, res) => {
+app.use('/cloud-api', gate('cloud'), async (req, res) => {
   try {
     const awsBase = (process.env.GROBOT_API_BASE || DEFAULT_AWS_BASE).replace(/\/+$/, '');
     const apiToken = process.env.GROBOT_API_TOKEN || '';
@@ -196,7 +196,7 @@ app.use('/cloud-api', async (req, res) => {
         res.status(cached.status);
         res.setHeader('Content-Type', cached.contentType);
         res.setHeader('X-Grobot-Cache', 'HIT');
-        res.send(cached.body);
+        res.send(limitResponse(req.viewer, cached.body));
         return;
       }
     }
@@ -210,72 +210,14 @@ app.use('/cloud-api', async (req, res) => {
     res.status(upstream.status);
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Grobot-Cache', 'MISS');
-    res.send(body);
+    res.send(upstream.ok ? limitResponse(req.viewer, body) : Buffer.from('{}'));
   } catch (err) {
     res.status(502).json({ ok: false, error: err?.message || 'Cloud proxy error' });
   }
 });
 
 // --- Optional AWS Session Cookie Proxy (/grobot-api/*) ---
-app.use('/grobot-api', async (req, res) => {
-  try {
-    const awsBase = (process.env.GROBOT_API_BASE || DEFAULT_AWS_BASE).replace(/\/+$/, '');
-    const urlObj = new URL(req.url || '/', 'http://localhost');
-    const subPath = urlObj.pathname.replace(/^\/+/, '');
-    const qs = urlObj.searchParams.toString();
-    const targetPath = `/${subPath}${qs ? `?${qs}` : ''}`;
-    const proxySid = req.headers['x-grobot-proxy-sid'] || 'default';
-
-    if (req.method === 'POST' && subPath === 'login') {
-      const params = new URLSearchParams(req.body || {});
-      const loginRes = await fetch(`${awsBase}/login`, {
-        method: 'POST',
-        body: params,
-        redirect: 'manual',
-      });
-      const setCookies =
-        typeof loginRes.headers.getSetCookie === 'function' ? loginRes.headers.getSetCookie() : [];
-      const sessionCookie = setCookies.find((c) => c.startsWith('grobot_session='));
-
-      if (loginRes.status === 303 && sessionCookie) {
-        const cookiePair = sessionCookie.split(';')[0];
-        sessionJar.set(proxySid, cookiePair);
-        const meRes = await fetch(`${awsBase}/me`, { headers: { Cookie: cookiePair } });
-        const meData = meRes.ok ? await meRes.json() : {};
-        res.status(200).json({ ok: true, user: meData });
-        return;
-      }
-      res.status(401).json({ ok: false, error: 'Invalid GroBot username or password.' });
-      return;
-    }
-
-    if (subPath === 'logout') {
-      const cookie = sessionJar.get(proxySid);
-      if (cookie) {
-        await fetch(`${awsBase}/logout`, { headers: { Cookie: cookie }, redirect: 'manual' }).catch(() => {});
-        sessionJar.delete(proxySid);
-      }
-      res.status(200).json({ ok: true });
-      return;
-    }
-
-    const cookie = sessionJar.get(proxySid);
-    if (!cookie) {
-      res.status(401).json({ ok: false, error: 'Not authenticated.' });
-      return;
-    }
-
-    const upstream = await fetch(`${awsBase}${targetPath}`, {
-      method: req.method || 'GET',
-      headers: { Cookie: cookie },
-    });
-    res.status(upstream.status);
-    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
-    res.send(Buffer.from(await upstream.arrayBuffer()));
-  } catch (err) {
-    res.status(502).json({ ok: false, error: err?.message || 'Session proxy error' });
-  }
-});
+app.use('/grobot-api', (_req, res) => res.status(410).json({ok:false}));
 
 // Start HTTP listener when running on Render / Railway / Local Node.js (skipped on Vercel serverless)
 if (!process.env.VERCEL) {
