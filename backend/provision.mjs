@@ -7,10 +7,10 @@ import { pathToFileURL } from 'node:url';
 import { hashPassword, getPermissionsForRole } from './auth.js';
 import { DEFAULT_SHOPS } from './db.js';
 
-export function plan(users, replaceSeeded=false) {
+export function plan(users, replaceSeeded=false, shortIds=false) {
   return DEFAULT_SHOPS.map(shop => {
     const id=shop.shop_id;
-    const username=id.toLowerCase();
+    const username=shortIds?'shop'+Number(id.slice(-3)):id.toLowerCase();
     const matches=users.filter(u=>u.username===username || u.user_id==='USR-'+id ||
       u.shop_id===id && u.role==='shopkeeper' || u.email===username+'@grobot.retail');
     const current=matches[0];
@@ -27,7 +27,7 @@ export async function apply(users,actions,save) {
   if (actions.some(a=>a.action==='review')) throw new Error('Resolve account conflicts first.');
   const pending=actions.filter(a=>a.action!=='keep').map(a=>({...a,password:randomBytes(24).toString('base64url')}));
   if (!pending.length) return;
-  save(pending.map(({id,password})=>({shop_id:id,password})));
+  save(pending.map(({id,username,password})=>({shop_id:id,username,password})));
   for (const {id,username,password,shop,current} of pending) {
     const now=new Date().toISOString();
     const password_hash=hashPassword(password);
@@ -53,8 +53,9 @@ async function main() {
   try {
     await client.connect();
     const users=client.db(process.env.MONGODB_DB || 'grobot_db').collection('users');
-    const actions=plan(await users.find({}).toArray(),process.argv.includes('--rotate-seeded'));
+    const actions=plan(await users.find({}).toArray(),process.argv.includes('--rotate-seeded'),process.argv.includes('--short-ids'));
     console.table(actions.map(({id,action})=>({id,action})));
+    if (actions.some(a=>a.action==='review')) throw new Error('Resolve account conflicts first.');
     if (!process.argv.includes('--apply')) return;
     await users.createIndex({username:1},{unique:true});
     await users.createIndex({email:1},{unique:true,sparse:true});
