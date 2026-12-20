@@ -54,10 +54,9 @@ import {
 } from '../data/mockGrobotData';
 import {
   formatIstDateTime,
-  formatDayMonth,
-  getReferenceAnchorMs,
+  PERIODS,
+  periodWindow,
   filterByPeriod,
-  computeSightingsComparison,
   buildPestTrendsSeries,
   buildAffectedAreasData,
   getIstHour,
@@ -200,30 +199,32 @@ export default function ShopkeeperPortal() {
     createFaultTicket,
   } = useGrobot();
 
-  const tabKey = 'grobot:tab:' + user.shopId;
-  const [activeTab, setActiveTab] = useState(() => {
-    try {
-      const tab = sessionStorage.getItem(tabKey);
-      if (['overview', 'sightings', 'equipment'].includes(tab)) return tab;
-    } catch { /* Storage may be disabled. */ }
-    return 'sightings';
+  // Resume a refresh in this tab, but always start a fresh sign-in on My Shop.
+  const viewKey = 'grobot:shop-view:' + user.shopId;
+  const [initialView] = useState(() => {
+    if (user.restoredSession) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(viewKey));
+        if (['overview', 'sightings', 'equipment'].includes(saved?.tab) &&
+            PERIODS.some(([key]) => saved.period === key) &&
+            typeof saved.range?.start === 'string' && typeof saved.range?.end === 'string') return saved;
+      } catch { /* Storage can be unavailable. */ }
+    }
+    return { tab: 'overview', period: 'all', range: { start: '', end: '' } };
   });
+  const [activeTab, setActiveTab] = useState(initialView.tab);
+  const [period, setPeriod] = useState(initialView.period);
+  const [customRange, setCustomRange] = useState(initialView.range);
+  const periodLabel = PERIODS.find(([key]) => key === period)[1];
   useEffect(() => {
-    try { sessionStorage.setItem(tabKey, activeTab); } catch { /* Keep tab in memory. */ }
-  }, [activeTab, tabKey]);
-  const [headerRange, setHeaderRange] = useState('all');
-
-  // Independent homepage card/graph filters
-  const [sightingsMode, setSightingsMode] = useState('daily'); // 'daily' | 'weekly' | 'monthly'
-  const [areaPeriod, setAreaPeriod] = useState('all'); // 'today' | '7' | '30' | '90' | 'all'
-  const [trendMode, setTrendMode] = useState('7d'); // 'today' | 'yesterday' | '7d' | '30d' | '12m' | 'all'
-  const [breakdownPeriod, setBreakdownPeriod] = useState('all'); // 'today' | '7' | '30' | '90' | 'all'
+    try {
+      sessionStorage.setItem(viewKey, JSON.stringify({ tab: activeTab, period, range: customRange }));
+    } catch { /* Keep the selection in memory. */ }
+  }, [viewKey, activeTab, period, customRange]);
 
   // Unified Sighting History filters, view mode & pagination
   const [historyPestFilter, setHistoryPestFilter] = useState('ALL');
   const [historyAreaFilter, setHistoryAreaFilter] = useState('ALL');
-  const [historyDateFilter, setHistoryDateFilter] = useState('7');
-  const [historyCustomRange, setHistoryCustomRange] = useState({ start: '', end: '' });
   const [historyStatusFilter, setHistoryStatusFilter] = useState('ALL');
   const [historyHourFilter, setHistoryHourFilter] = useState(null);
   const [historyViewMode, setHistoryViewMode] = useState('list'); // 'list' | 'photo'
@@ -272,12 +273,24 @@ export default function ShopkeeperPortal() {
     [historySightings]
   );
 
-  const anchorMs = useMemo(() => getReferenceAnchorMs(shopAllEvents), [shopAllEvents]);
-
-  const headerFilteredPestSightings = useMemo(
-    () => filterByPeriod(verifiedPestSightings, headerRange, anchorMs),
-    [verifiedPestSightings, headerRange, anchorMs]
-  );
+  // Keep the same IST window for every chart, history entry and drill-down.
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setClock(Date.now());
+    const timer = window.setInterval(tick, 60000);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+  const anchorMs = useMemo(() => Math.max(clock, Date.now()), [clock, shopAllEvents]);
+  const windowRange = useMemo(() => periodWindow(period, anchorMs, customRange),
+    [period, anchorMs, customRange]);
+  const historyDateScopedEvents = useMemo(() => filterByPeriod(historySightings, windowRange),
+    [historySightings, windowRange]);
+  const periodSightings = useMemo(() => filterByPeriod(verifiedPestSightings, windowRange),
+    [verifiedPestSightings, windowRange]);
 
   const activeShopFaults = useMemo(
     () =>
@@ -290,20 +303,9 @@ export default function ShopkeeperPortal() {
   const workingDevicesCount = currentShop.devices.filter((d) => d.status === 'Working').length;
   const hasAnyUnavailable = currentShop.devices.some((d) => d.status === 'Status Unavailable');
 
-  const sightingsComparison = useMemo(
-    () => computeSightingsComparison(verifiedPestSightings, sightingsMode, anchorMs),
-    [verifiedPestSightings, sightingsMode, anchorMs]
-  );
-
   const affectedAreasData = useMemo(
-    () =>
-      buildAffectedAreasData(
-        verifiedPestSightings.filter(ev => ev.trigger_source === 'PIR'),
-        areaPeriod === 'all' ? headerRange : areaPeriod,
-        anchorMs,
-        cloudState.hasLoadedOnce
-      ),
-    [verifiedPestSightings, areaPeriod, headerRange, anchorMs, cloudState.hasLoadedOnce]
+    () => buildAffectedAreasData(periodSightings.filter(ev => ev.trigger_source === 'PIR'), cloudState.hasLoadedOnce),
+    [periodSightings, cloudState.hasLoadedOnce]
   );
 
   const topAffectedArea = useMemo(() => {
@@ -313,16 +315,14 @@ export default function ShopkeeperPortal() {
   }, [affectedAreasData, cloudState.hasLoadedOnce]);
 
   const pestTrendsData = useMemo(
-    () => buildPestTrendsSeries(verifiedPestSightings, shopAllEvents, trendMode, anchorMs),
-    [verifiedPestSightings, shopAllEvents, trendMode, anchorMs]
+    () => buildPestTrendsSeries(verifiedPestSightings, shopAllEvents, windowRange),
+    [verifiedPestSightings, shopAllEvents, windowRange]
   );
 
   const pestBreakdownCards = useMemo(() => {
-    const effectivePeriod = breakdownPeriod === 'all' ? headerRange : breakdownPeriod;
-    const filtered = filterByPeriod(verifiedPestSightings, effectivePeriod, anchorMs);
     const counts = { RAT: 0, COCKROACH: 0, LIZARD: 0, SNAKE: 0, CAT: 0, OTHER: 0 };
 
-    filtered.forEach((ev) => {
+    periodSightings.forEach((ev) => {
       if (ev.pest_type && counts[ev.pest_type] !== undefined) {
         counts[ev.pest_type] += 1;
       } else {
@@ -337,7 +337,7 @@ export default function ShopkeeperPortal() {
       count: counts[key],
       isHighest: maxCount > 0 && counts[key] === maxCount,
     }));
-  }, [verifiedPestSightings, breakdownPeriod, headerRange, anchorMs]);
+  }, [periodSightings]);
 
   const topSpottedPest = useMemo(() => {
     const withCount = [...pestBreakdownCards].sort((a, b) => b.count - a.count);
@@ -346,8 +346,8 @@ export default function ShopkeeperPortal() {
 
   // Recent 5 sightings on homepage
   const recentFiveSightings = useMemo(
-    () => headerFilteredPestSightings.slice(0, 5),
-    [headerFilteredPestSightings]
+    () => periodSightings.slice(0, 5),
+    [periodSightings]
   );
 
   const availableStoreAreas = useMemo(() => {
@@ -363,18 +363,6 @@ export default function ShopkeeperPortal() {
     });
     return [...CONFIGURED_STORE_AREAS, ...Array.from(extras).sort()];
   }, [historySightings]);
-
-  // Review history respects date filters independently of chart eligibility.
-  const historyDateScopedEvents = useMemo(
-    () =>
-      filterByPeriod(
-        historySightings,
-        historyDateFilter,
-        anchorMs,
-        historyCustomRange
-      ),
-    [historySightings, historyDateFilter, anchorMs, historyCustomRange]
-  );
 
   // Scoped events before status filter (used by Inspection Progress bar & table filtering)
   const historyBaseBeforeStatus = useMemo(
@@ -433,15 +421,8 @@ export default function ShopkeeperPortal() {
   );
 
   const hourlyActivity = useMemo(
-    () =>
-      buildHourlyActivitySeries(
-        historyHourlyEvents,
-        shopAllEvents,
-        historyDateFilter,
-        historyCustomRange,
-        anchorMs
-      ),
-    [historyHourlyEvents, shopAllEvents, historyDateFilter, historyCustomRange, anchorMs]
+    () => buildHourlyActivitySeries(historyHourlyEvents, shopAllEvents, windowRange),
+    [historyHourlyEvents, shopAllEvents, windowRange]
   );
 
   const inspectionProgress = useMemo(
@@ -483,26 +464,20 @@ export default function ShopkeeperPortal() {
   const hasActiveHistoryFilters =
     historyPestFilter !== 'ALL' ||
     historyAreaFilter !== 'ALL' ||
-    historyDateFilter !== '7' ||
     historyStatusFilter !== 'ALL' ||
-    historyHourFilter !== null ||
-    Boolean(historyCustomRange.start || historyCustomRange.end);
+    historyHourFilter !== null;
 
   const clearHistoryFilters = () => {
     setHistoryPestFilter('ALL');
     setHistoryAreaFilter('ALL');
-    setHistoryDateFilter('7');
-    setHistoryCustomRange({ start: '', end: '' });
     setHistoryStatusFilter('ALL');
     setHistoryHourFilter(null);
     setHistoryPage(1);
   };
 
-  const jumpToSightings = ({ pest = 'ALL', area = 'ALL', date = '7', status = 'ALL' } = {}) => {
+  const jumpToSightings = ({ pest = 'ALL', area = 'ALL', status = 'ALL' } = {}) => {
     setHistoryPestFilter(pest);
     setHistoryAreaFilter(area);
-    setHistoryDateFilter(date);
-    setHistoryCustomRange({ start: '', end: '' });
     setHistoryStatusFilter(status);
     setHistoryHourFilter(null);
     setHistoryPage(1);
@@ -518,8 +493,20 @@ export default function ShopkeeperPortal() {
     }
   };
 
-  const handleHeaderRangeChange = (next) => {
-    setHeaderRange(next);
+  const changePeriod = (next) => {
+    setPeriod(next);
+    setHistoryPage(1);
+  };
+
+  const changeDate = (field, value) => {
+    setCustomRange(prev => {
+      const next = { ...prev, [field]: value };
+      if (next.start && next.end && next.start > next.end) {
+        next[field === 'start' ? 'end' : 'start'] = value;
+      }
+      return next;
+    });
+    setHistoryPage(1);
   };
 
   const handleReportIssue = async (e) => {
@@ -544,42 +531,25 @@ export default function ShopkeeperPortal() {
     { id: 'equipment', label: 'Equipment Status', icon: Cpu, badge: activeShopFaults.length },
   ];
 
-  // Single store account: keep global Time Period selector on My Shop only (Sighting History has its own unified filters)
-  const topbarRight =
-    activeTab === 'overview' ? (
-      <select
-        aria-label="Time Period"
-        className="select-input"
-        value={headerRange}
-        onChange={(e) => handleHeaderRangeChange(e.target.value)}
-      >
-        <option value="today">Today</option>
-        <option value="7">Last 7 days</option>
-        <option value="30">Last 30 Days</option>
-        <option value="90">Last 90 Days</option>
-        <option value="all">All Time</option>
+  const topbarRight = (
+    <div className="history-actions">
+      <select aria-label="Time Period" className="select-input" value={period}
+        onChange={e => changePeriod(e.target.value)}>
+        {PERIODS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select>
-    ) : activeTab === 'sightings' ? (
-      <div className="history-actions">
-                <select
-                  aria-label="Filter History by Time Period"
-                  className="select-input"
-                  value={historyDateFilter}
-                  onChange={(e) => {
-                    setHistoryDateFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="today">Today</option>
-                  <option value="yesterday">Yesterday</option>
-                  <option value="7">Last 7 days</option>
-                  <option value="30">Last 30 Days</option>
-                  <option value="90">Last 90 Days</option>
-                  <option value="all">All Time</option>
-                  <option value="custom">Custom Date Range</option>
-                </select>
-      </div>
-    ) : null;
+      {period === 'custom' && (
+        <>
+          <input type="date" aria-label="Custom Start Date" className="text-input"
+            style={{ width: 'auto' }} value={customRange.start}
+            onChange={e => changeDate('start', e.target.value)} />
+          <span>to</span>
+          <input type="date" aria-label="Custom End Date" className="text-input"
+            style={{ width: 'auto' }} value={customRange.end}
+            onChange={e => changeDate('end', e.target.value)} />
+        </>
+      )}
+    </div>
+  );
 
   // Modal prev/next navigation helper
   const galleryIndex =
@@ -620,65 +590,18 @@ export default function ShopkeeperPortal() {
           <div className="grid-3">
             <div
               className="stat-card clickable"
-              onClick={() => jumpToSightings({ date: sightingsComparison.windowPeriodKey })}
+              onClick={() => jumpToSightings()}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
-                <div className="stat-card-row">
-                  <div className="stat-icon-box blue">
-                    <Bug size={22} />
-                  </div>
-                  <div>
-                    <div className="stat-num">{sightingsComparison.count}</div>
-                    <div className="stat-label">Pest Sightings</div>
-                  </div>
+              <div className="stat-card-row">
+                <div className="stat-icon-box blue">
+                  <Bug size={22} />
                 </div>
-                <select
-                  aria-label="Sightings Comparison Window"
-                  className="select-input"
-                  style={{ padding: '4px 6px', fontSize: '11.5px' }}
-                  value={sightingsMode}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => setSightingsMode(e.target.value)}
-                >
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="monthly">Monthly</option>
-                </select>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <div
-                  className="stat-delta"
-                  style={{
-                    color:
-                      sightingsComparison.direction === 'up'
-                        ? '#dc2626'
-                        : sightingsComparison.direction === 'down'
-                          ? '#16a34a'
-                          : '#64748b',
-                  }}
-                >
-                  {sightingsComparison.pctText}
-                </div>
-                <div style={{ width: '64px', height: '26px', flexShrink: 0 }}>
-                  <ResponsiveContainer>
-                    <LineChart data={sightingsComparison.sparkline}>
-                      <Line
-                        type="monotone"
-                        dataKey="count"
-                        stroke={
-                          sightingsComparison.direction === 'up'
-                            ? '#dc2626'
-                            : sightingsComparison.direction === 'down'
-                              ? '#16a34a'
-                              : '#64748b'
-                        }
-                        strokeWidth={2}
-                        dot={false}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
+                <div>
+                  <div className="stat-num">{periodSightings.length}</div>
+                  <div className="stat-label">Pest Sightings</div>
                 </div>
               </div>
+              <div className="stat-delta" style={{ color: 'var(--text-secondary)' }}>{periodLabel}</div>
             </div>
 
             <div
@@ -769,18 +692,6 @@ export default function ShopkeeperPortal() {
               <div>
                 <div className="card-title">Most Affected Areas</div>
               </div>
-              <select
-                aria-label="Affected Areas Time Filter"
-                className="select-input"
-                value={areaPeriod}
-                onChange={(e) => setAreaPeriod(e.target.value)}
-              >
-                <option value="today">Today</option>
-                <option value="7">Last 7 days</option>
-                <option value="30">Last 30 Days</option>
-                <option value="90">Last 90 Days</option>
-                <option value="all">All Time</option>
-              </select>
             </div>
             <div style={{ width: '100%', height: 330 }}>
               <ResponsiveContainer>
@@ -830,7 +741,6 @@ export default function ShopkeeperPortal() {
                       if (barData?.area) {
                         jumpToSightings({
                           area: barData.area,
-                          date: areaPeriod === 'all' ? headerRange : areaPeriod,
                         });
                       }
                     }}
@@ -911,19 +821,6 @@ export default function ShopkeeperPortal() {
               <div>
                 <div className="card-title">Pest Activity Trends</div>
               </div>
-              <select
-                aria-label="Pest Activity Trends Period"
-                className="select-input"
-                value={trendMode}
-                onChange={(e) => setTrendMode(e.target.value)}
-              >
-                <option value="today">Today</option>
-                <option value="yesterday">Yesterday</option>
-                <option value="7d">Last 7 days</option>
-                <option value="30d">Last 30 Days</option>
-                <option value="12m">Last 12 Months</option>
-                <option value="all">All Time</option>
-              </select>
             </div>
             <div style={{ width: '100%', height: 310 }}>
               <ResponsiveContainer>
@@ -932,7 +829,7 @@ export default function ShopkeeperPortal() {
                   <XAxis
                     dataKey="label"
                     tick={{ fontSize: 12, fill: '#334155' }}
-                    interval={trendMode === 'today' || trendMode === 'yesterday' ? 2 : 0}
+                    interval="preserveStartEnd" minTickGap={18}
                     label={{
                       value: 'Time Period',
                       position: 'insideBottom',
@@ -981,12 +878,12 @@ export default function ShopkeeperPortal() {
                               {pt.current === null ? 'No monitoring data' : `${pt.current} sightings`}
                             </strong>
                           </div>
-                          <div>
+                          {windowRange.compare && <div>
                             Previous Period:{' '}
                             <strong>
                               {pt.previous === null ? 'No monitoring data' : `${pt.previous} sightings`}
                             </strong>
-                          </div>
+                          </div>}
                           {pt.pestDetails && pt.pestDetails.length > 0 && (
                             <div style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>
                               {pt.pestDetails.join(' · ')}
@@ -996,7 +893,7 @@ export default function ShopkeeperPortal() {
                       );
                     }}
                   />
-                  <Line
+                  {windowRange.compare && <Line
                     type="monotone"
                     dataKey="previous"
                     name="Previous Period"
@@ -1005,7 +902,7 @@ export default function ShopkeeperPortal() {
                     strokeDasharray="5 4"
                     dot={false}
                     connectNulls={false}
-                  />
+                  />}
                   <Line
                     type="monotone"
                     dataKey="current"
@@ -1027,18 +924,6 @@ export default function ShopkeeperPortal() {
               <div>
                 <div className="card-title">Pest Breakdown</div>
               </div>
-              <select
-                aria-label="Pest Breakdown Time Range"
-                className="select-input"
-                value={breakdownPeriod}
-                onChange={(e) => setBreakdownPeriod(e.target.value)}
-              >
-                <option value="today">Today</option>
-                <option value="7">Last 7 days</option>
-                <option value="30">Last 30 Days</option>
-                <option value="90">Last 90 Days</option>
-                <option value="all">All Time</option>
-              </select>
             </div>
 
             <div className="grid-3">
@@ -1051,7 +936,6 @@ export default function ShopkeeperPortal() {
                   onClick={() =>
                     jumpToSightings({
                       pest: sp.key,
-                      date: breakdownPeriod === 'all' ? headerRange : breakdownPeriod,
                     })
                   }
                 >
@@ -1523,34 +1407,6 @@ export default function ShopkeeperPortal() {
                   ))}
                 </select>
 
-                {historyDateFilter === 'custom' && (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <input
-                      type="date"
-                      aria-label="Custom Start Date"
-                      className="text-input"
-                      style={{ padding: '6px 8px', fontSize: '13px' }}
-                      value={historyCustomRange.start}
-                      onChange={(e) => {
-                        setHistoryCustomRange((prev) => ({ ...prev, start: e.target.value }));
-                        setHistoryPage(1);
-                      }}
-                    />
-                    <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>to</span>
-                    <input
-                      type="date"
-                      aria-label="Custom End Date"
-                      className="text-input"
-                      style={{ padding: '6px 8px', fontSize: '13px' }}
-                      value={historyCustomRange.end}
-                      onChange={(e) => {
-                        setHistoryCustomRange((prev) => ({ ...prev, end: e.target.value }));
-                        setHistoryPage(1);
-                      }}
-                    />
-                  </div>
-                )}
-
                 <select
                   aria-label="Filter History by Inspection Status"
                   className="select-input"
@@ -1622,31 +1478,6 @@ export default function ShopkeeperPortal() {
                     <Clock size={12} /> Time: {formatHourWindow(historyHourFilter)} <X size={12} />
                   </button>
                 )}
-                {historyDateFilter !== '7' && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryDateFilter('7');
-                      setHistoryCustomRange({ start: '', end: '' });
-                      setHistoryPage(1);
-                    }}
-                  >
-                    Period:{' '}
-                    {historyDateFilter === 'today'
-                      ? 'Today'
-                      : historyDateFilter === 'yesterday'
-                        ? 'Yesterday'
-                        : historyDateFilter === '30'
-                          ? 'Last 30 Days'
-                          : historyDateFilter === '90'
-                            ? 'Last 90 Days'
-                            : historyDateFilter === 'all'
-                              ? 'All Time'
-                              : 'Custom Range'}{' '}
-                    <X size={12} />
-                  </button>
-                )}
                 {historyStatusFilter !== 'ALL' && (
                   <button
                     type="button"
@@ -1675,23 +1506,9 @@ export default function ShopkeeperPortal() {
                   No pest sightings found for the selected filters
                 </div>
                 <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '6px 0 14px' }}>
-                  {historyDateFilter === '7' && historySightings.length > 0
-                    ? 'There are no records in the Last 7 days for this selection. You can switch to All Time or clear filters.'
-                    : 'Try expanding the Time Period or clearing active filters.'}
+                  Try expanding the time period above or clearing the other filters.
                 </p>
                 <div style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {historyDateFilter !== 'all' && historySightings.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => {
-                        setHistoryDateFilter('all');
-                        setHistoryPage(1);
-                      }}
-                    >
-                      Show All Time
-                    </button>
-                  )}
                   {hasActiveHistoryFilters && (
                     <button
                       type="button"
@@ -2145,7 +1962,7 @@ export default function ShopkeeperPortal() {
               <div>
                 <strong>Recent Activity:</strong>{' '}
                 {
-                  verifiedPestSightings.filter((ev) =>
+                  periodSightings.filter((ev) =>
                     selectedEquipment.id === 'CAM-01'
                       ? ev.trigger_source !== 'PIR'
                       : ev.normalized_area === selectedEquipment.area

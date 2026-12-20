@@ -1,4 +1,4 @@
-import { CONFIGURED_STORE_AREAS, PEST_META } from '../data/mockGrobotData';
+import { CONFIGURED_STORE_AREAS, PEST_META } from '../data/mockGrobotData.js';
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -24,137 +24,52 @@ export function formatIstDateTime(iso) {
   });
 }
 
-export function formatDayMonth(dateIso) {
-  if (!dateIso) return '';
-  const d = new Date(`${dateIso}T00:00:00+05:30`);
-  if (Number.isNaN(d.getTime())) return dateIso;
-  return d.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    timeZone: 'Asia/Kolkata',
+const DAY = 86400000;
+const HOUR = 3600000;
+export const PERIODS = [
+  ['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'],
+  ['30', 'Last 30 Days'], ['90', 'Last 90 Days'], ['12m', 'Last 12 Months'],
+  ['all', 'All Time'], ['custom', 'Custom Date Range'],
+];
+
+const midnight = ms => Math.floor((ms + IST_OFFSET_MS) / DAY) * DAY - IST_OFFSET_MS;
+const dateStart = value => Date.parse(value + 'T00:00:00+05:30');
+
+// Calendar boundaries in IST, with an exclusive end. The same boundaries
+// drive the headline, charts, history, and previous-period comparison.
+export function periodWindow(key, now, custom = {}) {
+  const today = midnight(now);
+  let start = -Infinity;
+  let end = today + DAY;
+  if (key === 'today') start = today;
+  if (key === 'yesterday') {
+    start = today - DAY;
+    end = today;
+  }
+  if (['7', '30', '90'].includes(key)) start = end - Number(key) * DAY;
+  if (key === '12m') {
+    const local = toIstDate(now);
+    start = Date.UTC(local.getUTCFullYear(), local.getUTCMonth() - 11, 1) - IST_OFFSET_MS;
+  }
+  if (key === 'custom') {
+    if (custom.start) start = dateStart(custom.start);
+    if (custom.end) end = dateStart(custom.end) + DAY;
+  }
+  return { key, start, end, now, compare: Number.isFinite(start) && start < end };
+}
+
+export function filterByPeriod(items, { start, end, now }) {
+  return items.filter(ev => {
+    const t = Date.parse(ev.observed_at);
+    return t >= start && t < end && t <= now;
   });
 }
 
-export function getReferenceAnchorMs(events) {
-  const times = events
-    .map((e) => new Date(e.observed_at).getTime())
-    .filter((t) => !Number.isNaN(t));
-  return times.length > 0 ? Math.max(Date.now(), Math.max(...times)) : Date.now();
-}
-
-export function filterByPeriod(items, periodKey, anchorMs, customRange = null) {
-  if (!periodKey || periodKey === 'all') return items;
-
-  if (periodKey === 'custom' && customRange) {
-    const startStr = customRange.start || '';
-    const endStr = customRange.end || '';
-    const startMs = startStr ? new Date(`${startStr}T00:00:00+05:30`).getTime() : 0;
-    const endMs = endStr ? new Date(`${endStr}T23:59:59.999+05:30`).getTime() : Infinity;
-    return items.filter((ev) => {
-      const t = new Date(ev.observed_at).getTime();
-      return !Number.isNaN(t) && t >= startMs && t <= endMs;
-    });
-  }
-
-  const anchorIst = toIstDate(anchorMs);
-  if (!anchorIst) return items;
-
-  const y = anchorIst.getUTCFullYear();
-  const m = anchorIst.getUTCMonth();
-  const d = anchorIst.getUTCDate();
-  const startOfTodayIstUtc = Date.UTC(y, m, d) - IST_OFFSET_MS;
-
-  let startMs = 0;
-  let endMs = Infinity;
-
-  if (periodKey === 'today' || periodKey === '24h') {
-    startMs = periodKey === 'today' ? startOfTodayIstUtc : anchorMs - 24 * 3600 * 1000;
-    endMs = anchorMs + 1;
-  } else if (periodKey === 'yesterday') {
-    startMs = startOfTodayIstUtc - 24 * 3600 * 1000;
-    endMs = startOfTodayIstUtc;
-  } else if (periodKey === '7' || periodKey === '7d') {
-    startMs = startOfTodayIstUtc - 6 * 24 * 3600 * 1000;
-  } else if (periodKey === '30' || periodKey === '30d') {
-    startMs = startOfTodayIstUtc - 29 * 24 * 3600 * 1000;
-  } else if (periodKey === '90') {
-    startMs = startOfTodayIstUtc - 89 * 24 * 3600 * 1000;
-  } else if (periodKey === '12m') {
-    startMs = Date.UTC(y - 1, m, d) - IST_OFFSET_MS;
-  }
-
-  return items.filter((ev) => {
-    const t = new Date(ev.observed_at).getTime();
-    return !Number.isNaN(t) && t >= startMs && t < endMs;
-  });
-}
-
-export function computeSightingsComparison(pestEvents, mode, anchorMs) {
-  const hours = mode === 'daily' ? 24 : mode === 'weekly' ? 7 * 24 : 30 * 24;
-  const windowMs = hours * 3600 * 1000;
-  const curStart = anchorMs - windowMs;
-  const prevStart = curStart - windowMs;
-
-  const currentItems = [];
-  const prevItems = [];
-
-  pestEvents.forEach((ev) => {
-    const t = new Date(ev.observed_at).getTime();
-    if (Number.isNaN(t)) return;
-    if (t >= curStart && t <= anchorMs) currentItems.push(ev);
-    else if (t >= prevStart && t < curStart) prevItems.push(ev);
-  });
-
-  const curCount = currentItems.length;
-  const prevCount = prevItems.length;
-  const periodLabel =
-    mode === 'daily' ? 'previous 24 hours' : mode === 'weekly' ? 'last week' : 'last month';
-
-  let direction = 'same';
-  let pctText = `No change compared with ${periodLabel}`;
-  let pctValue = 0;
-
-  if (prevCount === 0 && curCount === 0) {
-    direction = 'same';
-    pctText = `No sightings in ${periodLabel} or current period`;
-  } else if (prevCount === 0 && curCount > 0) {
-    direction = 'up';
-    pctText = `${curCount} new (0 in ${periodLabel})`;
-  } else {
-    const pct = Math.round(((curCount - prevCount) / prevCount) * 100);
-    pctValue = Math.abs(pct);
-    if (pct > 0) {
-      direction = 'up';
-      pctText = `↑ ${pctValue}% compared with ${periodLabel}`;
-    } else if (pct < 0) {
-      direction = 'down';
-      pctText = `↓ ${pctValue}% compared with ${periodLabel}`;
-    } else {
-      direction = 'same';
-      pctText = `Unchanged compared with ${periodLabel}`;
-    }
-  }
-
-  // Mini sparkline across 6 sub-buckets inside the current window
-  const bucketSize = windowMs / 6;
-  const sparkline = Array.from({ length: 6 }, (_, idx) => {
-    const bStart = curStart + idx * bucketSize;
-    const bEnd = bStart + bucketSize;
-    const c = currentItems.filter((ev) => {
-      const t = new Date(ev.observed_at).getTime();
-      return t >= bStart && t < bEnd;
-    }).length;
-    return { idx: idx + 1, count: c };
-  });
-
-  return {
-    count: curCount,
-    prevCount,
-    direction,
-    pctText,
-    sparkline,
-    windowPeriodKey: mode === 'daily' ? '24h' : mode === 'weekly' ? '7' : '30',
-  };
+function firstObservation(events, now) {
+  return events.reduce((min, ev) => {
+    const time = Date.parse(ev.observed_at);
+    return time < min ? time : min;
+  }, now);
 }
 
 function summarizePestBreakdown(evList) {
@@ -166,185 +81,59 @@ function summarizePestBreakdown(evList) {
   return Object.entries(byType).map(([name, count]) => `${name}: ${count}`);
 }
 
-/**
- * Builds current & previous equivalent period series in IST,
- * distinguishing confirmed zero-detection monitored buckets (0) from unmonitored periods (null).
- */
-export function buildPestTrendsSeries(pestEvents, allShopEvents, mode, anchorMs) {
-  const allTimes = allShopEvents
-    .map((e) => new Date(e.observed_at).getTime())
-    .filter((t) => !Number.isNaN(t));
-  const earliestMonitorMs = allTimes.length > 0 ? Math.min(...allTimes) : anchorMs;
-
-  const anchorIst = toIstDate(anchorMs) || new Date();
-  const y = anchorIst.getUTCFullYear();
-  const m = anchorIst.getUTCMonth();
-  const d = anchorIst.getUTCDate();
-  const todayMidnightMs = Date.UTC(y, m, d) - IST_OFFSET_MS;
-
-  const isMonitored = (bucketEndMs, bucketStartMs) =>
-    bucketEndMs >= earliestMonitorMs && bucketStartMs <= anchorMs;
-
-  const countInBucket = (list, startMs, endMs) => {
-    const matched = list.filter((ev) => {
-      const t = new Date(ev.observed_at).getTime();
-      return !Number.isNaN(t) && t >= startMs && t < endMs;
-    });
-    return matched;
-  };
-
-  const formatHour = (h) => {
-    if (h === 0) return '12 AM';
-    if (h < 12) return `${h} AM`;
-    if (h === 12) return '12 PM';
-    return `${h - 12} PM`;
-  };
-
-  if (mode === 'today' || mode === 'yesterday') {
-    const curDayStart = mode === 'today' ? todayMidnightMs : todayMidnightMs - 24 * 3600 * 1000;
-    const prevDayStart = curDayStart - 24 * 3600 * 1000;
-
-    return Array.from({ length: 24 }, (_, h) => {
-      const cStart = curDayStart + h * 3600 * 1000;
-      const cEnd = cStart + 3600 * 1000;
-      const pStart = prevDayStart + h * 3600 * 1000;
-      const pEnd = pStart + 3600 * 1000;
-
-      const curMatched = countInBucket(pestEvents, cStart, cEnd);
-      const prevMatched = countInBucket(pestEvents, pStart, pEnd);
-      const curMonitored = isMonitored(cEnd, cStart);
-      const prevMonitored = isMonitored(pEnd, pStart);
-      const dateText = formatDayMonth(new Date(cStart + IST_OFFSET_MS).toISOString().slice(0, 10));
-
-      return {
-        label: formatHour(h),
-        tooltipTitle: `${dateText} · ${formatHour(h)} IST`,
-        current: curMonitored ? curMatched.length : null,
-        previous: prevMonitored ? prevMatched.length : null,
-        pestDetails: summarizePestBreakdown(curMatched),
-        monitored: curMonitored,
-      };
-    });
-  }
-
-  if (mode === '7d') {
-    return Array.from({ length: 7 }, (_, i) => {
-      const offsetDays = 6 - i;
-      const cStart = todayMidnightMs - offsetDays * 24 * 3600 * 1000;
-      const cEnd = cStart + 24 * 3600 * 1000;
-      const pStart = cStart - 7 * 24 * 3600 * 1000;
-      const pEnd = cEnd - 7 * 24 * 3600 * 1000;
-
-      const curMatched = countInBucket(pestEvents, cStart, cEnd);
-      const prevMatched = countInBucket(pestEvents, pStart, pEnd);
-      const curMonitored = isMonitored(cEnd, cStart);
-      const prevMonitored = isMonitored(pEnd, pStart);
-
-      const dIst = new Date(cStart + IST_OFFSET_MS);
-      const weekday = dIst.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' });
-      const dayMonth = dIst.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        timeZone: 'UTC',
-      });
-
-      return {
-        label: `${weekday}, ${dayMonth}`,
-        tooltipTitle: `${weekday}, ${dayMonth} (IST)`,
-        current: curMonitored ? curMatched.length : null,
-        previous: prevMonitored ? prevMatched.length : null,
-        pestDetails: summarizePestBreakdown(curMatched),
-        monitored: curMonitored,
-      };
-    });
-  }
-
-  if (mode === '30d') {
-    const start30 = todayMidnightMs - 29 * 24 * 3600 * 1000;
-    return Array.from({ length: 5 }, (_, w) => {
-      const cStart = start30 + w * 6 * 24 * 3600 * 1000;
-      const cEnd = w === 4 ? todayMidnightMs + 24 * 3600 * 1000 : cStart + 6 * 24 * 3600 * 1000;
-      const pStart = cStart - 30 * 24 * 3600 * 1000;
-      const pEnd = cEnd - 30 * 24 * 3600 * 1000;
-
-      const curMatched = countInBucket(pestEvents, cStart, cEnd);
-      const prevMatched = countInBucket(pestEvents, pStart, pEnd);
-      const curMonitored = isMonitored(cEnd, cStart);
-      const prevMonitored = isMonitored(pEnd, pStart);
-
-      const sText = formatDayMonth(new Date(cStart + IST_OFFSET_MS).toISOString().slice(0, 10));
-      const eText = formatDayMonth(new Date(cEnd - 1000 + IST_OFFSET_MS).toISOString().slice(0, 10));
-
-      return {
-        label: `Week ${w + 1}`,
-        tooltipTitle: `Week ${w + 1} (${sText} – ${eText})`,
-        current: curMonitored ? curMatched.length : null,
-        previous: prevMonitored ? prevMatched.length : null,
-        pestDetails: summarizePestBreakdown(curMatched),
-        monitored: curMonitored,
-      };
-    });
-  }
-
-  if (mode === '12m') {
-    return Array.from({ length: 12 }, (_, i) => {
-      const monthIdx = 11 - i;
-      const cStart = Date.UTC(y, m - monthIdx, 1) - IST_OFFSET_MS;
-      const cEnd = Date.UTC(y, m - monthIdx + 1, 1) - IST_OFFSET_MS;
-      const pStart = Date.UTC(y - 1, m - monthIdx, 1) - IST_OFFSET_MS;
-      const pEnd = Date.UTC(y - 1, m - monthIdx + 1, 1) - IST_OFFSET_MS;
-
-      const curMatched = countInBucket(pestEvents, cStart, cEnd);
-      const prevMatched = countInBucket(pestEvents, pStart, pEnd);
-      const curMonitored = isMonitored(cEnd, cStart);
-      const prevMonitored = isMonitored(pEnd, pStart);
-
-      const dIst = new Date(cStart + IST_OFFSET_MS);
-      const monName = dIst.toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' });
-      const yr = dIst.getUTCFullYear();
-
-      return {
-        label: monName,
-        tooltipTitle: `${monName} ${yr}`,
-        current: curMonitored ? curMatched.length : null,
-        previous: prevMonitored ? prevMatched.length : null,
-        pestDetails: summarizePestBreakdown(curMatched),
-        monitored: curMonitored,
-      };
-    });
-  }
-
-  // All Time: dynamic Month + Year buckets covering earliest to latest record
-  const monthMap = new Map();
-  pestEvents.forEach((ev) => {
-    const dIst = toIstDate(ev.observed_at);
-    if (!dIst) return;
-    const key = `${dIst.getUTCFullYear()}-${String(dIst.getUTCMonth() + 1).padStart(2, '0')}`;
-    const cur = monthMap.get(key) || {
-      key,
-      label: dIst.toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
-      items: [],
-    };
-    cur.items.push(ev);
-    monthMap.set(key, cur);
+// Align comparison buckets with the selected calendar window. For All Time
+// and open-start ranges, there is no equivalent earlier period.
+export function buildPestTrendsSeries(pestEvents, allShopEvents, range) {
+  const { key, end, now, compare } = range;
+  const earliest = firstObservation(allShopEvents, now);
+  const start = Number.isFinite(range.start) ? range.start : midnight(earliest);
+  if (start >= end) return [];
+  const duration = end - start;
+  const hourly = duration === DAY;
+  const buckets = [];
+  const valid = pestEvents.map(event => ({ event, time: Date.parse(event.observed_at) }))
+    .filter(row => row.time <= now);
+  const count = (a, b) => valid.filter(row => row.time >= a && row.time < b).map(row => row.event);
+  const monitored = (a, b) => b > earliest && a <= now;
+  const date = ms => toIstDate(ms).toLocaleDateString('en-IN', {
+    day: 'numeric', month: 'short', timeZone: 'UTC',
   });
+  function add(a, b, label, title, prevStart = a - duration, prevEnd = b - duration) {
+    const current = count(a, b);
+    buckets.push({
+      label, tooltipTitle: title,
+      current: monitored(a, b) ? current.length : null,
+      previous: compare && monitored(prevStart, prevEnd) ? count(prevStart, prevEnd).length : null,
+      pestDetails: summarizePestBreakdown(current),
+    });
+  }
 
-  const sorted = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
-  return sorted.map((bucket, idx) => ({
-    label: bucket.label,
-    tooltipTitle: bucket.label,
-    current: bucket.items.length,
-    previous: idx > 0 ? sorted[idx - 1].items.length : null,
-    pestDetails: summarizePestBreakdown(bucket.items),
-    monitored: true,
-  }));
+  if (key === '12m') {
+    const local = toIstDate(start);
+    const month = i => Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + i, 1) - IST_OFFSET_MS;
+    for (let i = 0; i < 12; i++) {
+      const label = toIstDate(month(i)).toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' });
+      add(month(i), Math.min(end, month(i + 1)), label, label + ' ' + toIstDate(month(i)).getUTCFullYear(),
+        month(i - 12), month(i - 11));
+    }
+  } else {
+    // Bound chart density for long histories, without dropping partial days.
+    const step = hourly ? HOUR : Math.ceil(duration / DAY / 14) * DAY;
+    for (let a = start; a < end; a += step) {
+      const b = Math.min(a + step, end);
+      const label = hourly ? formatHourShort((a - start) / HOUR) : date(a);
+      const title = hourly ? date(a) + ' · ' + label + ' IST'
+        : b - a > DAY ? date(a) + ' – ' + date(b - 1) : label;
+      add(a, b, label, title);
+    }
+  }
+  return buckets;
 }
 
 /**
  * Assigns priority colors to sorted area bars so equal detection counts share identical colors.
  */
-export function buildAffectedAreasData(pestEvents, areaPeriod, anchorMs, hasLoaded) {
-  const filtered = filterByPeriod(pestEvents, areaPeriod, anchorMs);
+export function buildAffectedAreasData(filtered, hasLoaded) {
   const countsMap = new Map();
 
   if (hasLoaded) {
@@ -463,41 +252,9 @@ export function buildPestDistributionData(confirmedEvents) {
  * Aggregates confirmed pest sightings across all 24 IST hours (0..23),
  * highlighting peak hour(s) and marking hours without monitoring coverage as null.
  */
-export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, periodKey, customRange, anchorMs) {
-  const allTimes = allShopEvents
-    .map((e) => new Date(e.observed_at).getTime())
-    .filter((t) => !Number.isNaN(t));
-  const earliestMonitorMs = allTimes.length > 0 ? Math.min(...allTimes) : anchorMs;
-
-  const anchorIst = toIstDate(anchorMs) || new Date();
-  const y = anchorIst.getUTCFullYear();
-  const m = anchorIst.getUTCMonth();
-  const d = anchorIst.getUTCDate();
-  const todayMidnightMs = Date.UTC(y, m, d) - IST_OFFSET_MS;
-
-  // Determine active window [winStartMs, winEndMs] for monitoring checks
-  let winStartMs = earliestMonitorMs;
-  let winEndMs = anchorMs;
-  if (periodKey === 'today') {
-    winStartMs = todayMidnightMs;
-    winEndMs = anchorMs;
-  } else if (periodKey === 'yesterday') {
-    winStartMs = todayMidnightMs - 24 * 3600 * 1000;
-    winEndMs = todayMidnightMs;
-  } else if (periodKey === '7' || periodKey === '7d') {
-    winStartMs = todayMidnightMs - 6 * 24 * 3600 * 1000;
-  } else if (periodKey === '30' || periodKey === '30d') {
-    winStartMs = todayMidnightMs - 29 * 24 * 3600 * 1000;
-  } else if (periodKey === '90') {
-    winStartMs = todayMidnightMs - 89 * 24 * 3600 * 1000;
-  } else if (periodKey === 'custom' && customRange) {
-    winStartMs = customRange.start
-      ? new Date(`${customRange.start}T00:00:00+05:30`).getTime()
-      : earliestMonitorMs;
-    winEndMs = customRange.end
-      ? new Date(`${customRange.end}T23:59:59.999+05:30`).getTime()
-      : anchorMs;
-  }
+export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, range) {
+  const { start, end, now } = range;
+  const earliest = firstObservation(allShopEvents, now);
 
   const buckets = Array.from({ length: 24 }, (_, hour) => ({
     hour,
@@ -515,12 +272,10 @@ export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, period
 
   // Determine per-hour monitoring coverage
   const isHourMonitored = (hour) => {
-    if (allTimes.length === 0) return false;
-    if (winEndMs < earliestMonitorMs || winStartMs > anchorMs) return false;
-    if (periodKey === 'today' || periodKey === 'yesterday') {
-      const hStart = winStartMs + hour * 3600 * 1000;
-      const hEnd = hStart + 3600 * 1000;
-      return hEnd >= earliestMonitorMs && hStart <= anchorMs;
+    if (!allShopEvents.length || end <= earliest || start > now) return false;
+    if (end - start === DAY) {
+      const hStart = start + hour * HOUR;
+      return hStart + HOUR > earliest && hStart <= now;
     }
     return true;
   };

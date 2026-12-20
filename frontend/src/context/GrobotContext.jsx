@@ -591,6 +591,7 @@ export function GrobotProvider({ children }) {
     if (token) setStoredAuthToken(token);
     if (!getStoredAuthToken()) throw new Error('Session storage unavailable.');
     const viewer = {
+      restoredSession: !token,
       role: account.role, name: account.name, username: account.username, email: account.email,
       shopId: account.shop_id, shop: shop || null,
       permissions: account.permissions || ROLE_PERMISSIONS_MAP[account.role], mode: 'mongo',

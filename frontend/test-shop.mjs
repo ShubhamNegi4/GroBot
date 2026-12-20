@@ -78,3 +78,34 @@ assert.equal(nextPending(history),undefined);
 assert.equal(nextPending([]),undefined);
 assert.equal(history.length,4);
 console.log('PASS pending queue advances on check and dismissal, preserves history and empties');
+
+// A UTC boundary must give the same result on the card, graph and history.
+const {periodWindow, filterByPeriod, buildPestTrendsSeries, buildAffectedAreasData,
+  buildHourlyActivitySeries} = await import('./src/utils/shopAnalytics.js');
+const now = Date.parse('2026-12-20T11:30:00Z');
+const midnight = Date.parse('2026-12-19T18:30:00Z');
+const day = 86400000;
+const sample = [now+1,now,midnight,midnight-1,midnight-day,midnight-6*day,
+  midnight-7*day, midnight-29*day, midnight-30*day,midnight-89*day,midnight-90*day,
+  Date.parse('2025-12-31T18:30:00Z'),Date.parse('2025-12-31T18:29:59Z')].map(t => ({
+    observed_at:new Date(t).toISOString(), pest_type:'RAT', normalized_area:'Storage Room',
+  }));
+for (const [key, expected, custom] of [
+  ['today',2], ['yesterday',2], ['7',5], ['30',7], ['90',9], ['12m',11], ['all',12],
+  ['custom',2,{start:'2026-12-19',end:'2026-12-19'}],
+  ['custom',3,{start:'2026-12-14',end:'2026-12-19'}],
+  ['custom',4,{start:'2026-12-19'}], ['custom',10,{end:'2026-12-19'}],
+  ['custom',0,{start:'2026-12-21',end:'2026-12-22'}],
+]) {
+  const range = periodWindow(key, now, custom);
+  const selected = filterByPeriod(sample,range);
+  assert.equal(selected.length,expected,key);
+  const trends = buildPestTrendsSeries(sample,sample,range);
+  assert.equal(trends.reduce((n,p)=>n+p.current,0),expected,key);
+  if (key==='today') assert.equal(trends.reduce((n,p)=>n+p.previous,0),2);
+  const areas = buildAffectedAreasData(selected,true);
+  assert.equal(areas.reduce((n,a)=>n+a.count,0),expected);
+  const hourly = buildHourlyActivitySeries(selected,sample,range);
+  assert.equal(hourly.series.reduce((n,h)=>n+h.count,0),expected);
+}
+console.log('PASS IST midnight, all eight periods, custom endpoints and chart totals');
