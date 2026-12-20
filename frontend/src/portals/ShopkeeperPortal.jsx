@@ -20,8 +20,6 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
-  ChevronUp,
   AlertTriangle,
   List,
   LayoutGrid,
@@ -306,7 +304,6 @@ export default function ShopkeeperPortal() {
   const [historyHourFilter, setHistoryHourFilter] = useState(null);
   const [historyViewMode, setHistoryViewMode] = useState('list'); // 'list' | 'photo'
   const [historyPage, setHistoryPage] = useState(1);
-  const [showHistoryGraphs, setShowHistoryGraphs] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(
     typeof window !== 'undefined' ? window.innerWidth <= 640 : false
   );
@@ -1017,306 +1014,303 @@ export default function ShopkeeperPortal() {
             <section className="card" role="status" style={{ padding: 22 }}>All sightings reviewed</section>
           )}
 
-          {/* 3. COLLAPSIBLE GRAPH SECTION (LEFT: PESTS FOUND DOUGHNUT · RIGHT: HOURLY PEST ACTIVITY LINE) */}
-          {showHistoryGraphs && (
-            <div className="history-charts-grid">
-              {/* LEFT SIDE: PESTS FOUND DOUGHNUT CHART */}
-              <div className="card history-chart-card">
-                <div className="card-header" style={{ marginBottom: '10px' }}>
-                  <div>
-                    <div className="card-title">Pests Found</div>
-                    <div className="card-desc">Click any pest type to filter records</div>
-                  </div>
-                  {historyPestFilter !== 'ALL' && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setHistoryPestFilter('ALL');
-                        setHistoryPage(1);
-                      }}
-                    >
-                      Show All
-                    </button>
-                  )}
+          {/* Always show graphs for the selected period. */}
+          <div className="history-charts-grid">
+            {/* LEFT SIDE: PESTS FOUND DOUGHNUT CHART */}
+            <div className="card history-chart-card">
+              <div className="card-header" style={{ marginBottom: '10px' }}>
+                <div>
+                  <div className="card-title">Pests Found</div>
+                  <div className="card-desc">Click any pest type to filter records</div>
                 </div>
-
-                {pestDistribution.total === 0 ? (
-                  <div className="history-chart-empty">
-                    No confirmed pest sightings in this period.
-                  </div>
-                ) : (
-                  <div className="doughnut-layout">
-                    <div className="doughnut-wrap">
-                      <ResponsiveContainer>
-                        <PieChart>
-                          <Pie
-                            data={pestDistribution.items}
-                            dataKey="count"
-                            nameKey="label"
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={56}
-                            outerRadius={84}
-                            paddingAngle={2}
-                            stroke="#ffffff"
-                            strokeWidth={2}
-                            isAnimationActive
-                            onClick={(entry) => {
-                              if (!entry?.key) return;
-                              setHistoryPestFilter((prev) =>
-                                prev === entry.key ? 'ALL' : entry.key
-                              );
-                              setHistoryPage(1);
-                            }}
-                            style={{ cursor: 'pointer' }}
-                          >
-                            {pestDistribution.items.map((item) => {
-                              const isSelected =
-                                historyPestFilter === 'ALL' || historyPestFilter === item.key;
-                              return (
-                                <Cell
-                                  key={item.key}
-                                  fill={item.color}
-                                  fillOpacity={isSelected ? 1 : 0.25}
-                                />
-                              );
-                            })}
-                          </Pie>
-                          <Tooltip
-                            formatter={(value, _name, props) => {
-                              const pct = props?.payload?.pct ?? 0;
-                              return [`${value} sightings (${pct}%)`, props?.payload?.label || 'Pest'];
-                            }}
-                          />
-                        </PieChart>
-                      </ResponsiveContainer>
-                      <div className="doughnut-center" aria-hidden="true">
-                        <div className="doughnut-center-num">{pestDistribution.total}</div>
-                        <div className="doughnut-center-label">Sightings</div>
-                      </div>
-                    </div>
-
-                    <div className="doughnut-legend">
-                      {pestDistribution.items.map((item) => {
-                        const isSelected = historyPestFilter === item.key;
-                        const isDimmed = historyPestFilter !== 'ALL' && !isSelected;
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            className={`doughnut-legend-row ${item.isTop ? 'is-top' : ''} ${isSelected ? 'is-selected' : ''}`}
-                            style={{ opacity: isDimmed ? 0.5 : 1 }}
-                            onClick={() => {
-                              setHistoryPestFilter((prev) =>
-                                prev === item.key ? 'ALL' : item.key
-                              );
-                              setHistoryPage(1);
-                            }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                              <span
-                                style={{
-                                  width: '10px',
-                                  height: '10px',
-                                  borderRadius: '999px',
-                                  background: item.color,
-                                  flexShrink: 0,
-                                }}
-                              />
-                              <span style={{ fontSize: '16px' }}>{item.emoji}</span>
-                              <span style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--text-primary)' }}>
-                                {item.label}
-                              </span>
-                              {item.isTop && (
-                                <span
-                                  style={{
-                                    fontSize: '10px',
-                                    fontWeight: 700,
-                                    padding: '1px 6px',
-                                    borderRadius: '999px',
-                                    background: '#fef2f2',
-                                    color: '#dc2626',
-                                  }}
-                                >
-                                  Top
-                                </span>
-                              )}
-                            </span>
-                            <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                              {item.count} ({item.pct}%)
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                {historyPestFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setHistoryPestFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Show All
+                  </button>
                 )}
-
-                <div className="history-insight-box">
-                  {pestDistribution.insight}
-                </div>
               </div>
 
-              {/* RIGHT SIDE: HOURLY PEST ACTIVITY LINE CHART */}
-              <div className="card history-chart-card">
-                <div className="card-header" style={{ marginBottom: '10px' }}>
-                  <div>
-                    <div className="card-title">What Time Are Pests Most Active?</div>
-                    <div className="card-desc">
-                      Hourly activity in IST · Orange highlights peak hour (click a point to filter)
+              {pestDistribution.total === 0 ? (
+                <div className="history-chart-empty">
+                  No confirmed pest sightings in this period.
+                </div>
+              ) : (
+                <div className="doughnut-layout">
+                  <div className="doughnut-wrap">
+                    <ResponsiveContainer>
+                      <PieChart>
+                        <Pie
+                          data={pestDistribution.items}
+                          dataKey="count"
+                          nameKey="label"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={56}
+                          outerRadius={84}
+                          paddingAngle={2}
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                          isAnimationActive
+                          onClick={(entry) => {
+                            if (!entry?.key) return;
+                            setHistoryPestFilter((prev) =>
+                              prev === entry.key ? 'ALL' : entry.key
+                            );
+                            setHistoryPage(1);
+                          }}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          {pestDistribution.items.map((item) => {
+                            const isSelected =
+                              historyPestFilter === 'ALL' || historyPestFilter === item.key;
+                            return (
+                              <Cell
+                                key={item.key}
+                                fill={item.color}
+                                fillOpacity={isSelected ? 1 : 0.25}
+                              />
+                            );
+                          })}
+                        </Pie>
+                        <Tooltip
+                          formatter={(value, _name, props) => {
+                            const pct = props?.payload?.pct ?? 0;
+                            return [`${value} sightings (${pct}%)`, props?.payload?.label || 'Pest'];
+                          }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                    <div className="doughnut-center" aria-hidden="true">
+                      <div className="doughnut-center-num">{pestDistribution.total}</div>
+                      <div className="doughnut-center-label">Sightings</div>
                     </div>
                   </div>
-                  {historyHourFilter !== null && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setHistoryHourFilter(null);
-                        setHistoryPage(1);
-                      }}
-                    >
-                      Clear Hour
-                    </button>
-                  )}
-                </div>
 
-                <div style={{ width: '100%', height: 225 }}>
-                  <ResponsiveContainer>
-                    <AreaChart
-                      data={hourlyActivity.series}
-                      margin={{ top: 12, right: 16, left: 20, bottom: 28 }}
-                      onClick={(state) => {
-                        const pt = state?.activePayload?.[0]?.payload;
-                        if (pt && typeof pt.hour === 'number') {
-                          setHistoryHourFilter((prev) =>
-                            prev === pt.hour ? null : pt.hour
-                          );
-                          setHistoryPage(1);
-                        }
-                      }}
-                    >
-                      <defs>
-                        <linearGradient id="hourlyActivityFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#22c55e" stopOpacity={0.32} />
-                          <stop offset="95%" stopColor="#22c55e" stopOpacity={0.04} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
-                      <XAxis
-                        dataKey="label"
-                        interval={isSmallScreen ? 3 : 2}
-                        tick={{ fontSize: 11.5, fill: '#334155' }}
-                        label={{
-                          value: 'Time of Day',
-                          position: 'insideBottom',
-                          offset: -18,
-                          style: { textAnchor: 'middle' },
-                          fontSize: 12.5,
-                          fontWeight: 600,
-                          fill: '#334155',
-                        }}
-                      />
-                      <YAxis
-                        width={50}
-                        allowDecimals={false}
-                        tick={{ fontSize: 12, fill: '#334155' }}
-                        label={{
-                          value: 'Number of Sightings',
-                          angle: -90,
-                          position: 'insideLeft',
-                          offset: -4,
-                          style: { textAnchor: 'middle' },
-                          fontSize: 12.5,
-                          fontWeight: 600,
-                          fill: '#334155',
-                        }}
-                      />
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (!active || !payload || !payload.length) return null;
-                          const pt = payload[0].payload;
-                          return (
-                            <div
+                  <div className="doughnut-legend">
+                    {pestDistribution.items.map((item) => {
+                      const isSelected = historyPestFilter === item.key;
+                      const isDimmed = historyPestFilter !== 'ALL' && !isSelected;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          className={`doughnut-legend-row ${item.isTop ? 'is-top' : ''} ${isSelected ? 'is-selected' : ''}`}
+                          style={{ opacity: isDimmed ? 0.5 : 1 }}
+                          onClick={() => {
+                            setHistoryPestFilter((prev) =>
+                              prev === item.key ? 'ALL' : item.key
+                            );
+                            setHistoryPage(1);
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                            <span
                               style={{
-                                background: '#ffffff',
-                                border: '1px solid var(--border-strong)',
-                                borderRadius: '10px',
-                                padding: '10px 12px',
-                                fontSize: '12.5px',
-                                boxShadow: 'var(--shadow-md)',
-                                minWidth: '175px',
-                              }}
-                            >
-                              <div style={{ fontWeight: 700, marginBottom: '4px', color: 'var(--text-primary)' }}>
-                                Time: {pt.windowLabel}
-                              </div>
-                              <div style={{ marginBottom: pt.pestCounts.length > 0 ? '6px' : 0 }}>
-                                Total sightings:{' '}
-                                <strong>
-                                  {pt.count === null ? 'No monitoring data' : pt.count}
-                                </strong>
-                              </div>
-                              {pt.pestCounts.map((pc) => (
-                                <div key={pc.label} style={{ color: 'var(--text-secondary)' }}>
-                                  {pc.label}: <strong>{pc.count}</strong>
-                                </div>
-                              ))}
-                              {pt.topArea && (
-                                <div style={{ marginTop: '6px', paddingTop: '5px', borderTop: '1px solid var(--border-light)', color: '#0f4630', fontWeight: 600 }}>
-                                  Most affected area: {pt.topArea}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="count"
-                        stroke="#0f4630"
-                        strokeWidth={2.5}
-                        fill="url(#hourlyActivityFill)"
-                        connectNulls={false}
-                        dot={(dotProps) => {
-                          const { cx, cy, payload } = dotProps;
-                          if (cx == null || cy == null || payload?.count === null) return null;
-                          const isSelectedHour = historyHourFilter === payload.hour;
-                          const isPeak = payload.isPeak;
-                          return (
-                            <circle
-                              key={`dot-${payload.hour}`}
-                              cx={cx}
-                              cy={cy}
-                              r={isSelectedHour ? 7 : isPeak ? 6 : 3}
-                              fill={isPeak ? '#f97316' : isSelectedHour ? '#2563eb' : '#0f4630'}
-                              stroke="#ffffff"
-                              strokeWidth={isPeak || isSelectedHour ? 2 : 1}
-                              style={{ cursor: 'pointer' }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setHistoryHourFilter((prev) =>
-                                  prev === payload.hour ? null : payload.hour
-                                );
-                                setHistoryPage(1);
+                                width: '10px',
+                                height: '10px',
+                                borderRadius: '999px',
+                                background: item.color,
+                                flexShrink: 0,
                               }}
                             />
-                          );
-                        }}
-                        activeDot={{ r: 6, fill: '#f97316', stroke: '#ffffff', strokeWidth: 2 }}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
+                            <span style={{ fontSize: '16px' }}>{item.emoji}</span>
+                            <span style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--text-primary)' }}>
+                              {item.label}
+                            </span>
+                            {item.isTop && (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: '#fef2f2',
+                                  color: '#dc2626',
+                                }}
+                              >
+                                Top
+                              </span>
+                            )}
+                          </span>
+                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                            {item.count} ({item.pct}%)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+              )}
 
-                <div className="history-insight-box">
-                  {hourlyActivity.insight}
-                </div>
+              <div className="history-insight-box">
+                {pestDistribution.insight}
               </div>
             </div>
-          )}
 
-          {showHistoryGraphs && (
+            {/* RIGHT SIDE: HOURLY PEST ACTIVITY LINE CHART */}
+            <div className="card history-chart-card">
+              <div className="card-header" style={{ marginBottom: '10px' }}>
+                <div>
+                  <div className="card-title">What Time Are Pests Most Active?</div>
+                  <div className="card-desc">
+                    Hourly activity in IST · Orange highlights peak hour (click a point to filter)
+                  </div>
+                </div>
+                {historyHourFilter !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setHistoryHourFilter(null);
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Clear Hour
+                  </button>
+                )}
+              </div>
+
+              <div style={{ width: '100%', height: 225 }}>
+                <ResponsiveContainer>
+                  <AreaChart
+                    data={hourlyActivity.series}
+                    margin={{ top: 12, right: 16, left: 20, bottom: 28 }}
+                    onClick={(state) => {
+                      const pt = state?.activePayload?.[0]?.payload;
+                      if (pt && typeof pt.hour === 'number') {
+                        setHistoryHourFilter((prev) =>
+                          prev === pt.hour ? null : pt.hour
+                        );
+                        setHistoryPage(1);
+                      }
+                    }}
+                  >
+                    <defs>
+                      <linearGradient id="hourlyActivityFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#22c55e" stopOpacity={0.32} />
+                        <stop offset="95%" stopColor="#22c55e" stopOpacity={0.04} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
+                    <XAxis
+                      dataKey="label"
+                      interval={isSmallScreen ? 3 : 2}
+                      tick={{ fontSize: 11.5, fill: '#334155' }}
+                      label={{
+                        value: 'Time of Day',
+                        position: 'insideBottom',
+                        offset: -18,
+                        style: { textAnchor: 'middle' },
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        fill: '#334155',
+                      }}
+                    />
+                    <YAxis
+                      width={50}
+                      allowDecimals={false}
+                      tick={{ fontSize: 12, fill: '#334155' }}
+                      label={{
+                        value: 'Number of Sightings',
+                        angle: -90,
+                        position: 'insideLeft',
+                        offset: -4,
+                        style: { textAnchor: 'middle' },
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        fill: '#334155',
+                      }}
+                    />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const pt = payload[0].payload;
+                        return (
+                          <div
+                            style={{
+                              background: '#ffffff',
+                              border: '1px solid var(--border-strong)',
+                              borderRadius: '10px',
+                              padding: '10px 12px',
+                              fontSize: '12.5px',
+                              boxShadow: 'var(--shadow-md)',
+                              minWidth: '175px',
+                            }}
+                          >
+                            <div style={{ fontWeight: 700, marginBottom: '4px', color: 'var(--text-primary)' }}>
+                              Time: {pt.windowLabel}
+                            </div>
+                            <div style={{ marginBottom: pt.pestCounts.length > 0 ? '6px' : 0 }}>
+                              Total sightings:{' '}
+                              <strong>
+                                {pt.count === null ? 'No monitoring data' : pt.count}
+                              </strong>
+                            </div>
+                            {pt.pestCounts.map((pc) => (
+                              <div key={pc.label} style={{ color: 'var(--text-secondary)' }}>
+                                {pc.label}: <strong>{pc.count}</strong>
+                              </div>
+                            ))}
+                            {pt.topArea && (
+                              <div style={{ marginTop: '6px', paddingTop: '5px', borderTop: '1px solid var(--border-light)', color: '#0f4630', fontWeight: 600 }}>
+                                Most affected area: {pt.topArea}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="count"
+                      stroke="#0f4630"
+                      strokeWidth={2.5}
+                      fill="url(#hourlyActivityFill)"
+                      connectNulls={false}
+                      dot={(dotProps) => {
+                        const { cx, cy, payload } = dotProps;
+                        if (cx == null || cy == null || payload?.count === null) return null;
+                        const isSelectedHour = historyHourFilter === payload.hour;
+                        const isPeak = payload.isPeak;
+                        return (
+                          <circle
+                            key={`dot-${payload.hour}`}
+                            cx={cx}
+                            cy={cy}
+                            r={isSelectedHour ? 7 : isPeak ? 6 : 3}
+                            fill={isPeak ? '#f97316' : isSelectedHour ? '#2563eb' : '#0f4630'}
+                            stroke="#ffffff"
+                            strokeWidth={isPeak || isSelectedHour ? 2 : 1}
+                            style={{ cursor: 'pointer' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setHistoryHourFilter((prev) =>
+                                prev === payload.hour ? null : payload.hour
+                              );
+                              setHistoryPage(1);
+                            }}
+                          />
+                        );
+                      }}
+                      activeDot={{ r: 6, fill: '#f97316', stroke: '#ffffff', strokeWidth: 2 }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="history-insight-box">
+                {hourlyActivity.insight}
+              </div>
+            </div>
+          </div>
+
           <div className="card" style={{ padding: '16px 20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -1404,8 +1398,6 @@ export default function ShopkeeperPortal() {
               })}
             </div>
           </div>
-
-          )}
 
           {/* 5. VIEW TOGGLE + FILTERED SIGHTING RECORDS + PAGINATION */}
           <div className="card">
@@ -1639,10 +1631,6 @@ export default function ShopkeeperPortal() {
             )}
 
             <div className="history-actions" style={{ marginTop: 16 }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowHistoryGraphs(prev => !prev)}>
-                {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                {showHistoryGraphs ? 'Hide graphs' : 'Show graphs'}
-              </button>
               <div className="view-toggle-group" role="tablist" aria-label="Sighting History View Mode">
                 <button
                   type="button"
