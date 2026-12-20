@@ -1,4 +1,3 @@
-import { demoSession, demoLogin, demoRequest } from './shopDemo.js';
 const BACKEND_ORIGIN = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/+$/, '');
 const CLOUD_PROXY = `${BACKEND_ORIGIN}/cloud-api`;
 const DB_PROXY = `${BACKEND_ORIGIN}/db-api`;
@@ -6,8 +5,6 @@ const DB_PROXY = `${BACKEND_ORIGIN}/db-api`;
 async function authorizedFetch(url, options = {}) {
   const token = getStoredAuthToken();
   if (!token) throw new Error('Please sign in.');
-  const demo = demoSession(token);
-  if (demo) return demoRequest(demo,url,options);
   const res = await fetch(url, {
     ...options, headers: { ...options.headers, Authorization: 'Bearer ' + token },
   });
@@ -193,8 +190,6 @@ export function getAuthHeaders() {
 }
 
 export async function mongoSignIn({ identifier, password, role, shop_id }) {
-  const demo=demoLogin({identifier,password,role,shop_id});
-  if (demo) return demo;
   const res = await fetch(`${DB_PROXY}/auth/signin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -218,8 +213,6 @@ export async function mongoSignIn({ identifier, password, role, shop_id }) {
 export async function mongoFetchMe() {
   const token = getStoredAuthToken();
   if (!token) return null;
-  const demo=demoSession(token);
-  if (demo) return demo;
   const res = await fetch(`${DB_PROXY}/auth/me`, {
     signal: AbortSignal.timeout(12000),
     headers: { Authorization: `Bearer ${token}` },
@@ -233,7 +226,7 @@ export async function mongoFetchMe() {
 
 export async function mongoLogout() {
   const token = getStoredAuthToken();
-  if (!token || demoSession(token)) return;
+  if (!token) return;
   await fetch(`${DB_PROXY}/auth/logout`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
