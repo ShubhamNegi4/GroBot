@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const fixture = async file => {
   const source = readFileSync(new URL('./src/' + file, import.meta.url), 'utf8')
+    .replace("'./shopDemo.js'",JSON.stringify(new URL('./src/services/shopDemo.js',import.meta.url).href))
     .replace('import.meta.env.VITE_BACKEND_URL', "''");
   return import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 };
@@ -13,7 +14,7 @@ const shopId = 'SHOP-002';
 const events = Array.from({ length: 129 }, (_, i) => ({
   shop_id: shopId, event_id: shopId + '-F' + (900 - i),
 }));
-Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => 'fixture' } });
+Object.defineProperty(globalThis, 'localStorage', { writable:true, value: { getItem: () => 'fixture' } });
 globalThis.fetch = async (url, { headers }) => {
   const u = new URL(url, 'https://test.invalid');
   calls.push([u, headers.Authorization]);
@@ -78,3 +79,33 @@ assert.equal(nextPending(history),undefined);
 assert.equal(nextPending([]),undefined);
 assert.equal(history.length,4);
 console.log('PASS pending queue advances on check and dismissal, preserves history and empties');
+
+const api=await fixture('services/grobotApi.js');
+const memory=new Map();
+globalThis.localStorage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
+let networkCalls=0;
+globalThis.fetch=()=>{networkCalls++;throw Error('Demo reached network');};
+for(let i=1;i<=8;i++){
+  const id='SHOP-00'+i, name='shop'+i;
+  const args={identifier:name,password:name,shop_id:id,role:'shopkeeper'};
+  await assert.rejects(api.mongoSignIn({...args,shop_id:'SHOP-00'+(i%8+1)}),{status:401});
+  await assert.rejects(api.mongoSignIn({...args,password:'shop'+(i%8+1)}),{status:401});
+  await assert.rejects(api.mongoSignIn({...args,role:'technician'}),{status:401});
+  const auth=await api.mongoSignIn(args);
+  api.setStoredAuthToken(auth.token);
+  assert.equal((await api.mongoFetchMe()).user.shop_id,id);
+  const bundle=await api.fetchAllCloudData({shopId:id});
+  assert.equal(bundle.events.length,5);
+  assert(bundle.images.every(r=>r.shop_id===id));
+  assert.equal((await api.fetchMongoState(id)).tickets.length,0);
+  await api.saveMongoReview({event_id:bundle.events[0].event_id,shop_id:id,review_status:'Checked'});
+  await api.createMongoTicket({shop_id:id,title:'Demo'});
+  const state=await api.fetchMongoState(id);
+  assert.equal(state.tickets.length,1);
+  assert.equal(state.reviews[0].review_status,'Checked');
+  await api.mongoLogout();
+  api.setStoredAuthToken('');
+  assert.equal(await api.mongoFetchMe(),null);
+}
+assert.equal(networkCalls,0);
+console.log('PASS 8 public demo pairs, role, shop, local state, logout and zero remote API calls');
