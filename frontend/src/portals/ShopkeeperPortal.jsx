@@ -44,6 +44,7 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts';
+import NeighbourhoodDemand from '../components/NeighbourhoodDemand';
 import AppShell from '../components/AppShell';
 import NightVisionSnapshot from '../components/NightVisionSnapshot';
 import { useGrobot } from '../context/GrobotContext';
@@ -695,6 +696,8 @@ export default function ShopkeeperPortal() {
               </div>
             </div>
           </div>
+
+          <NeighbourhoodDemand key={user.shopId} range={windowRange} />
 
           {/* EQUIPMENT CHECK NOTICE (Short & non-technical, above Most Affected Areas) */}
           {activeShopFaults.length > 0 && (

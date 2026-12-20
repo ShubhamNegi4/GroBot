@@ -250,6 +250,22 @@ export async function fetchMongoHealth() {
   return res.json();
 }
 
+export async function fetchDemand(dates, signal) {
+  // The backend derives the shop from the authenticated session.
+  const res = await authorizedFetch(`${DB_PROXY}/demand`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dates),
+    signal,
+  });
+  if (!res.ok) throw new Error('Demand request failed');
+  const data = await res.json();
+  if (!data.ok || !data.simulated || data.neighbours !== 7 || !Array.isArray(data.top) ||
+      data.top.length > 3 || data.top.some(row => !Number.isInteger(row.share) ||
+        row.share < 0 || row.share > 100)) throw new Error('Invalid demand summary');
+  return data;
+}
+
 export async function fetchMongoState(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
   const res = await authorizedFetch(`${DB_PROXY}/state${qs}`, {

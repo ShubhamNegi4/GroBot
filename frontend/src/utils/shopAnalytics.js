@@ -28,7 +28,7 @@ export function formatIstDateTime(iso) {
 const DAY = 86400000;
 const HOUR = 3600000;
 export const PERIODS = [
-  ['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'],
+  ['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['20', 'Last 20 days'],
   ['30', 'Last 30 Days'], ['90', 'Last 90 Days'], ['12m', 'Last 12 Months'],
   ['all', 'All Time'], ['custom', 'Custom Date Range'],
 ];
@@ -47,7 +47,7 @@ export function periodWindow(key, now, custom = {}) {
     start = today - DAY;
     end = today;
   }
-  if (['7', '30', '90'].includes(key)) start = end - Number(key) * DAY;
+  if (['7', '20', '30', '90'].includes(key)) start = end - Number(key) * DAY;
   if (key === '12m') {
     const local = toIstDate(now);
     start = Date.UTC(local.getUTCFullYear(), local.getUTCMonth() - 11, 1) - IST_OFFSET_MS;
@@ -57,6 +57,16 @@ export function periodWindow(key, now, custom = {}) {
     if (custom.end) end = dateStart(custom.end) + DAY;
   }
   return { key, start, end, now, compare: Number.isFinite(start) && start < end };
+}
+
+// The demand API expects inclusive IST dates. The shared chart range ends
+// just before midnight, and open-start ranges include all available sales.
+export function demandDates({ start, end, now }) {
+  const iso = ms => toIstDate(ms).toISOString().slice(0, 10);
+  return {
+    ...(Number.isFinite(start) ? { start: iso(start) } : {}),
+    end: iso(Math.min(end - 1, now)),
+  };
 }
 
 export function filterByPeriod(items, { start, end, now }) {

@@ -91,7 +91,7 @@ const sample = [now+1,now,midnight,midnight-1,midnight-day,midnight-6*day,
     observed_at:new Date(t).toISOString(), pest_type:'RAT', normalized_area:'Storage Room',
   }));
 for (const [key, expected, custom] of [
-  ['today',2], ['yesterday',2], ['7',5], ['30',7], ['90',9], ['12m',11], ['all',12],
+  ['today',2], ['yesterday',2], ['7',5], ['20',6], ['30',7], ['90',9], ['12m',11], ['all',12],
   ['custom',2,{start:'2026-12-19',end:'2026-12-19'}],
   ['custom',3,{start:'2026-12-14',end:'2026-12-19'}],
   ['custom',4,{start:'2026-12-19'}], ['custom',10,{end:'2026-12-19'}],
@@ -108,7 +108,7 @@ for (const [key, expected, custom] of [
   const hourly = buildHourlyActivitySeries(selected,sample,range);
   assert.equal(hourly.series.reduce((n,h)=>n+h.count,0),expected);
 }
-console.log('PASS IST midnight, all eight periods, custom endpoints and chart totals');
+console.log('PASS IST midnight, all nine periods, custom endpoints and chart totals');
 
 // Previously saved records retain their API values. The shop UI exposes three states.
 const { FALSE_DETECTION, isChartSighting, matchesReview, reviewLabels, reviewKey } =
@@ -191,3 +191,26 @@ assert.equal(limited.warnings.length, 8);
 fail = 'all';
 await assert.rejects(fetchAdminData(ids), /No shop histories available/);
 console.log('PASS eight scoped AWS feeds, pagination, true zero, partial outages, invalid rows and total outage');
+
+const { demandDates } = await import('./src/utils/shopAnalytics.js');
+const { fetchDemand } = await fixture('services/grobotApi.js');
+const asDates = (period, custom) => demandDates(periodWindow(period, now, custom));
+assert.deepEqual(asDates('7'), {start:'2026-12-14',end:'2026-12-20'});
+assert.deepEqual(asDates('20'), {start:'2026-12-01',end:'2026-12-20'});
+assert.deepEqual(asDates('all'), {end:'2026-12-20'});
+assert.deepEqual(asDates('yesterday'), {start:'2026-12-19',end:'2026-12-19'});
+assert.deepEqual(asDates('custom',{end:'2026-12-07'}), {end:'2026-12-07'});
+assert.deepEqual(demandDates(periodWindow('today',midnight)), {start:'2026-12-20',end:'2026-12-20'});
+assert.deepEqual(demandDates(periodWindow('today',midnight-1)), {start:'2026-12-19',end:'2026-12-19'});
+const response = {ok:true, neighbours:7, simulated:true, top:[]};
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, '/db-api/demand');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.headers.Authorization,'Bearer fixture');
+  assert.deepEqual(JSON.parse(options.body), asDates('20'));
+  return {ok:true, json:async()=>response};
+};
+assert.deepEqual(await fetchDemand(asDates('20')),response);
+response.neighbours = 8;
+await assert.rejects(fetchDemand(asDates('20')), /Invalid demand/);
+console.log('PASS neighbourhood demand uses the shared IST range, scoped login and dates only');
