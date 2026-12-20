@@ -105,5 +105,28 @@ export function store(cfg, ddb, cognito) {
         for(const {updateOne:o} of ops) await updateOne(o.filter,o.update,{upsert:o.upsert});
       }};
   }
-  return {verifyLogin,collection};
+  // Isolate the demo series from customer records, tickets and pest alerts.
+  const demandKey = month => ({pk:{S:'simulated_category_sales_v1'},sk:{S:month}});
+  async function readDemandMonth(month) {
+    const {Item} = await ddb.send(new GetItemCommand({
+      TableName, Key:demandKey(month), ConsistentRead:true
+    }));
+    if (!Item) return Buffer.alloc(0);
+    if (!Item.units?.B || Item.units.B.length !== Number(Item.bytes?.N)) throw Error('Invalid demand data');
+    return Item.units.B;
+  }
+  async function extendDemandMonth(month, previous, next) {
+    try {
+      await ddb.send(new PutItemCommand({
+        TableName, Item:{...demandKey(month),units:{B:next},bytes:{N:String(next.length)}},
+        ConditionExpression:previous.length ? '#units = :old' : 'attribute_not_exists(pk)',
+        ...(previous.length ? {ExpressionAttributeNames:{'#units':'units'},
+          ExpressionAttributeValues:{':old':{B:previous}}} : {})
+      }));
+    } catch (e) {
+      if (e.name !== 'ConditionalCheckFailedException') throw e;
+      // A concurrent worker wrote first. The caller always reads back the stored series.
+    }
+  }
+  return {verifyLogin,collection,readDemandMonth,extendDemandMonth};
 }

@@ -1,3 +1,4 @@
+import { handleDemand } from '../demand.js';
 import { authorize } from '../access.js';
 import {
   handleGetConfig,
@@ -51,6 +52,11 @@ export default async function handler(req, res) {
     if (result.error) return res.status(result.status).json({ok:false,error:result.error});
     req.viewer = result.user;
     const method = (req.method || 'GET').toUpperCase();
+
+    if (method === 'POST' && subPath === 'demand') {
+      const out = await handleDemand(req.viewer, await readJsonBody(req));
+      return res.status(out.status).json(out.body);
+    }
 
     if (method === 'GET' && subPath === 'config') {
       if (req.viewer?.role === 'shopkeeper') return res.status(200).json({ok:true,maintenance:handleGetConfig().body.maintenance});

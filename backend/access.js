@@ -33,7 +33,7 @@ export async function authorize(req, kind, route, params) {
     return user.role === 'admin' ? { user } : denied;
   }
   if (user.role === 'shopkeeper') {
-    if (!['state','bootstrap','config','reviews','tickets'].includes(route)) return denied;
+    if (!['state','bootstrap','config','reviews','tickets','demand'].includes(route)) return denied;
     if (!/^SHOP-00[1-8]$/.test(user.shop_id)) return denied;
     if (params.getAll('shop_id').some(id => id !== user.shop_id)) return denied;
   }

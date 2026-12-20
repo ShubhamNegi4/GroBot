@@ -1,3 +1,4 @@
+import { handleDemand } from './demand.js';
 import { gate, limitResponse } from './access.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -78,6 +79,10 @@ app.get('/health', (_req, res) => res.json({ok:true}));
 // --- MongoDB Routes (both /api/db/* and /db-api/* aliases supported) ---
 const dbRouter = express.Router();
 dbRouter.use(gate('db'));
+dbRouter.post('/demand', async (req, res) => {
+  const out = await handleDemand(req.viewer, req.body);
+  res.status(out.status).json(out.body);
+});
 
 dbRouter.get('/config', (req, res) => {
   if (req.viewer?.role === 'shopkeeper') return res.json({ok:true,maintenance:handleGetConfig().body.maintenance});
