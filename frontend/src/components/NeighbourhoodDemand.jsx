@@ -59,7 +59,7 @@ export default function NeighbourhoodDemand({ range }) {
         </h2>
         <div className="demand-meta">
           {leader && <span>{dates.formatRange(new Date(data.from), new Date(data.to))} · {data.neighbours} nearby shops</span>}
-          <span className="demand-demo">Simulated sales</span>
+          <span className="demand-demo">Sales</span>
         </div>
       </div>
       <div aria-live="polite">
