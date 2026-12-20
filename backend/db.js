@@ -16,6 +16,10 @@ let cachedClient = globalThis.__grobotMongoClient || null;
 let indexesEnsured = false;
 
 export async function getDb() {
+  if (process.env.GROBOT_AWS_CONFIG) {
+    const { getAwsStore } = await import('./aws-store.js');
+    return getAwsStore();
+  }
   const uri = process.env.MONGODB_URI;
   if (!uri) {
     throw new Error('Missing MONGODB_URI environment variable.');

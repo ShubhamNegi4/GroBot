@@ -258,6 +258,7 @@ export async function handleSignUp(payload, clientKey = 'global') {
 
   try {
     const db = await getDb();
+    if (db.verifyLogin) return {status:403,body:{ok:false,error:'Provision new accounts in Cognito first.'}};
     const existing = await db.collection('users').findOne({
       $or: [{ username }, { email }],
     });
@@ -430,9 +431,11 @@ export async function handleSignIn(payload, clientKey = 'global') {
     }
 
     const storedHash = userDoc.password_hash;
-    if (!storedHash) return { status: 403, body: { ok:false, error:'Ask the administrator to activate your account.' } };
+    if (!db.verifyLogin && !storedHash) return { status: 403, body: { ok:false, error:'Ask the administrator to activate your account.' } };
 
-    const passwordOk = verifyPassword(password, storedHash);
+    const passwordOk = db.verifyLogin
+      ? await db.verifyLogin(userDoc.username, password)
+      : verifyPassword(password, storedHash);
     if (!passwordOk) {
       const nextFails = (userDoc.failed_attempts || 0) + 1;
       const updates = {

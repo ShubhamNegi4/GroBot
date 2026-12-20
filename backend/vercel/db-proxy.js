@@ -45,6 +45,7 @@ export default async function handler(req, res) {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const subPath = (urlObj.searchParams.get('__path') || '').replace(/^\/+/, '');
     res.setHeader('Cache-Control', 'private, no-store');
+    if (process.env.GROBOT_AWS_CONFIG) res.setHeader('X-GroBot-Store','aws');
     urlObj.searchParams.delete('__path');
     const result = await authorize(req, 'db', subPath, urlObj.searchParams);
     if (result.error) return res.status(result.status).json({ok:false,error:result.error});
