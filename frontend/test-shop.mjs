@@ -109,3 +109,35 @@ for (const [key, expected, custom] of [
   assert.equal(hourly.series.reduce((n,h)=>n+h.count,0),expected);
 }
 console.log('PASS IST midnight, all eight periods, custom endpoints and chart totals');
+
+// Previously saved records retain their API values. The shop UI exposes three states.
+const { FALSE_DETECTION, isChartSighting, matchesReview, reviewLabels, reviewKey } =
+  await import('./src/utils/sighting.js');
+const { computeInspectionProgress, buildPestDistributionData } = await import('./src/utils/shopAnalytics.js');
+const records = ['New', 'To Check', 'Checked', 'Incorrect Detection'].map((review_status, i) => ({
+  ...sample[1], event_id: i, review_status, status: 'PEST_DETECTED', image_url: 'photo-' + i,
+}));
+assert.deepEqual(records.map(r => reviewLabels[reviewKey(r.review_status)]),
+  ['Unread', 'Unread', 'Reviewed', 'False detection']);
+assert.equal(records.filter(r => matchesReview(r, 'New')).length, 2);
+assert.equal(computeInspectionProgress(records).pendingCount, 2);
+assert.equal(isChartSighting({...records[0], suppressed_by_fault:true}), false);
+assert.equal(isChartSighting({...records[0], status:'NO_PEST'}), false);
+records[0].review_status = FALSE_DETECTION;
+assert.equal(nextPending(records).event_id, 1);
+const progress = computeInspectionProgress(records);
+assert.equal(progress.total, 2);
+assert.equal(progress.pendingCount, 1);
+assert.deepEqual(progress.segments.map(s => s.pct), [50,50]);
+const falseRows = records.filter(r => matchesReview(r, FALSE_DETECTION));
+assert.deepEqual(falseRows.map(r => r.image_url), ['photo-0','photo-3']);
+assert.equal(nextPending(falseRows), undefined);
+assert.equal(computeInspectionProgress(falseRows).total, 0);
+assert.equal(falseRows.filter(isChartSighting).length, 0);
+const included = records.filter(isChartSighting);
+assert.equal(buildPestDistributionData(included).total, 2);
+assert.equal(buildAffectedAreasData(included, true)[0].count, 2);
+assert.equal(buildHourlyActivitySeries(included, included, periodWindow('all',now)).series
+  .reduce((n, a) => n + (a.count || 0), 0), 2);
+assert.equal(records.filter(r => matchesReview(r, 'ALL')).length, 4);
+console.log('PASS false detection history, photos, legacy states, pending alerts, progress and chart counts');

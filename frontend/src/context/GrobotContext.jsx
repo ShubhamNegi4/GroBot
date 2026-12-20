@@ -25,8 +25,8 @@ const GrobotContext = createContext(null);
 function normalizeReviewStatus(status) {
   const s = String(status || '').trim();
   if (s === 'Seen' || s === 'Acknowledged' || s === 'To Check') return 'To Check';
-  if (s === 'Resolved' || s === 'Checked') return 'Checked';
-  if (s === 'False Alert' || s === 'False Notice' || s === 'Incorrect Detection') {
+  if (s === 'Reviewed' || s === 'Resolved' || s === 'Checked') return 'Checked';
+  if (s === 'False detection' || s === 'False Alert' || s === 'False Notice' || s === 'Incorrect Detection') {
     return 'Incorrect Detection';
   }
   return 'New';
@@ -419,7 +419,7 @@ export function GrobotProvider({ children }) {
             detection_mode: ev.detection_mode || 'CLOUD',
             is_test_record: source === 'SIMULATED' || String(ev.detection_mode || '').toUpperCase() === 'SIMULATED',
             suppressed_by_fault: Boolean(activeDeviceFault),
-            review_status: normalizeReviewStatus(localOverride || 'New'),
+            review_status: normalizeReviewStatus(localOverride || ev.review_status || 'New'),
             verified_product_damage: null, // Never claim product damage unless verified in DB
           };
         });

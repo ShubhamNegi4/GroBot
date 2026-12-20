@@ -82,7 +82,7 @@ export default function LoginView() {
           </div>
           <ul>
             <li><Eye />Review photos from your store</li>
-            <li><CheckCircle2 />Mark sightings as checked or incorrect</li>
+            <li><CheckCircle2 />Review sightings and report false detections</li>
             <li><Wrench />Report equipment issues to a technician</li>
           </ul>
         </section>

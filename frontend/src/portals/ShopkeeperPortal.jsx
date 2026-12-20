@@ -1,11 +1,13 @@
-import { nextPending } from '../utils/sighting';
-import React, { useEffect, useMemo, useState } from 'react';
+import { nextPending, matchesReview, isChartSighting, reviewKey, reviewLabels, FALSE_DETECTION } from '../utils/sighting';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   History,
   Cpu,
   CheckCircle2,
-  Eye,
+  ZoomIn,
+  Check,
+  Flag,
   PlusCircle,
   Bug,
   MapPin,
@@ -123,15 +125,93 @@ function getEquipmentBadgeStyle(status) {
   }
 }
 
-function reviewLabel(status) {
-  return status === 'New' ? 'Needs review' : status;
+function ReviewBadge({ status }) {
+  const key = reviewKey(status);
+  return (
+    <span className="badge review-badge" data-state={key} aria-live="polite">
+      {key === 'Checked' && <Check size={15} />}
+      {key === FALSE_DETECTION && <X size={14} />}
+      {reviewLabels[key]}
+    </span>
+  );
 }
 
-function getReviewBadgeClass(status) {
-  if (status === 'Checked') return 'badge-success';
-  if (status === 'New') return 'badge-warning';
-  if (status === 'To Check') return 'badge-warning';
-  return 'badge-neutral';
+function PhotoDialog({ event, index, total, navigate, close, review, error }) {
+  const dialog = useRef(null);
+  const [failedUrl, setFailedUrl] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const pest = PEST_META[event.pest_type]?.label || 'Pest';
+  const isFalse = event.review_status === FALSE_DETECTION;
+  const reviewed = event.review_status === 'Checked';
+
+  useEffect(() => {
+    const node = dialog.current;
+    node.showModal();
+    return () => node.close();
+  }, []);
+
+  async function save(status) {
+    setSaving(true);
+    const saved = await review(event.event_id, status);
+    setSaveFailed(!saved);
+    setSaving(false);
+  }
+
+  function move(step) {
+    if (saving || index + step < 0 || index + step >= total) return;
+    setSaveFailed(false);
+    setFailedUrl(null);
+    navigate(index + step);
+  }
+
+  return (
+    <dialog ref={dialog} className="sighting-dialog" aria-labelledby="photo-title"
+      onCancel={close}
+      onClick={e => { if (e.target === e.currentTarget) close(); }}
+      onKeyDown={e => {
+        if (e.key === 'ArrowLeft') move(-1);
+        if (e.key === 'ArrowRight') move(1);
+      }}>
+      <div className="photo-body">
+        <div className="photo-heading">
+          <h2 id="photo-title">{isFalse ? `Reported as ${pest.toLowerCase()}` : `${pest} detected`} in the {event.location.toLowerCase()}</h2>
+          <ReviewBadge status={event.review_status} />
+          <button className="btn btn-secondary btn-sm" aria-label="Close photo" onClick={close}><X size={19} /></button>
+        </div>
+        <div className="photo-meta">
+          <Clock size={16} /> {formatIstDateTime(event.observed_at)} IST
+          {event.location_detail && ' · ' + event.location_detail}
+        </div>
+        <FaultNotice event={event} />
+        <div className="photo-frame">
+          {event.image_url && failedUrl !== event.image_url
+            ? <img key={event.image_url} src={event.image_url} referrerPolicy="no-referrer"
+                alt={`${event.location} · ${formatIstDateTime(event.observed_at)} IST`}
+                onError={() => setFailedUrl(event.image_url)} />
+            : <span>Photo unavailable</span>}
+        </div>
+        {total > 1 && <div className="photo-nav">
+          <button className="btn btn-secondary btn-sm" disabled={saving || index <= 0} onClick={() => move(-1)}>
+            <ChevronLeft size={17} /> Previous
+          </button>
+          <span aria-live="polite">{index + 1} of {total} sightings</span>
+          <button className="btn btn-secondary btn-sm" disabled={saving || index >= total - 1} onClick={() => move(1)}>
+            Next <ChevronRight size={17} />
+          </button>
+        </div>}
+        {saveFailed && <p role="alert">{error || 'Could not save your review. Please try again.'}</p>}
+        <div className="photo-actions">
+          <button className="btn btn-secondary" disabled={saving || isFalse} onClick={() => save(FALSE_DETECTION)}>
+            <Flag size={17} /> {isFalse ? 'False detection' : 'Report false detection'}
+          </button>
+          <button className="btn btn-primary" disabled={saving || reviewed} onClick={() => save('Checked')}>
+            <Check size={19} /> {reviewed ? 'Reviewed' : isFalse ? 'Restore as reviewed' : 'Mark as reviewed'}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
 }
 
 function FaultNotice({ event }) {
@@ -159,7 +239,7 @@ function LatestSighting({ event, inspect, review }) {
   if (event.pest_type === 'SNAKE') guidance = 'Review the photo from a safe distance. Keep people away from this area.';
   return (
     <section className="card latest-sighting">
-      <button className="latest-photo" onClick={inspect} aria-label="Inspect latest photo">
+      <button className="latest-photo" onClick={inspect} aria-label="Open latest photo">
         {event.image_url && !failed
           ? <img src={event.image_url} alt={pest + ' in ' + event.location} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
           : <span>{failed ? 'Photo unavailable' : 'Open photo'}</span>}
@@ -167,18 +247,15 @@ function LatestSighting({ event, inspect, review }) {
       <div className="latest-copy">
         <div className="row-label">
           LATEST SIGHTING
-          <span className={`badge ${getReviewBadgeClass(event.review_status)}`}>
-            {reviewLabel(event.review_status)}
-          </span>
+          <ReviewBadge status={event.review_status} />
         </div>
         <h2>{pest} detected in the {area}</h2>
         <p>{event.location_detail && event.location_detail + ' · '}{formatIstDateTime(event.observed_at)} IST</p>
         <FaultNotice event={event} />
         <p className="review-guidance">{guidance}</p>
         <div className="review-actions">
-          <button className="btn btn-primary" onClick={inspect}>Inspect photo</button>
-          <button className="btn btn-secondary" onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
-          <button className="btn btn-secondary" onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
+          <button className="btn btn-primary" onClick={inspect}>View photo</button>
+          <button className="btn btn-secondary" onClick={() => review(event.event_id, 'Checked')}>Mark as reviewed</button>
         </div>
       </div>
     </section>
@@ -241,8 +318,9 @@ export default function ShopkeeperPortal() {
   }, []);
 
   // Modals
-  const [selectedEvent, setSelectedEvent] = useState(null);
-  const [galleryModalList, setGalleryModalList] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const selectedEvent = selectedId && events.find(ev => ev.event_id === selectedId);
+  const [gallerySnapshot, setGallerySnapshot] = useState(null);
   const [selectedEquipment, setSelectedEquipment] = useState(null);
   const [faultModalOpen, setFaultModalOpen] = useState(false);
   const [faultForm, setFaultForm] = useState({
@@ -269,7 +347,7 @@ export default function ShopkeeperPortal() {
 
   // Fault flags still exclude these observations from the overview and charts.
   const verifiedPestSightings = useMemo(
-    () => historySightings.filter((ev) => !ev.suppressed_by_fault && ev.review_status !== 'Incorrect Detection'),
+    () => historySightings.filter(isChartSighting),
     [historySightings]
   );
 
@@ -315,8 +393,8 @@ export default function ShopkeeperPortal() {
   }, [affectedAreasData, cloudState.hasLoadedOnce]);
 
   const pestTrendsData = useMemo(
-    () => buildPestTrendsSeries(verifiedPestSightings, shopAllEvents, windowRange),
-    [verifiedPestSightings, shopAllEvents, windowRange]
+    () => buildPestTrendsSeries(verifiedPestSightings, verifiedPestSightings, windowRange),
+    [verifiedPestSightings, windowRange]
   );
 
   const pestBreakdownCards = useMemo(() => {
@@ -378,42 +456,19 @@ export default function ShopkeeperPortal() {
     [historyDateScopedEvents, historyPestFilter, historyAreaFilter, historyHourFilter]
   );
 
-  // Confirmed pest events strictly for graphs (excludes Incorrect Detection, faulty & no-pest)
-  const historyDoughnutEvents = useMemo(
-    () =>
-      historyDateScopedEvents.filter((ev) => {
-        if (ev.suppressed_by_fault || ev.review_status === 'Incorrect Detection') return false;
-        if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
-        if (historyHourFilter !== null && getIstHour(ev.observed_at) !== historyHourFilter) {
-          return false;
-        }
-        if (historyStatusFilter === 'NEEDS_CHECK') {
-          return ev.review_status === 'New' || ev.review_status === 'To Check';
-        }
-        if (historyStatusFilter !== 'ALL' && historyStatusFilter !== 'Incorrect Detection') {
-          return ev.review_status === historyStatusFilter;
-        }
-        return true;
-      }),
-    [historyDateScopedEvents, historyAreaFilter, historyHourFilter, historyStatusFilter]
-  );
+  // Each chart drives its own filter, so only apply the other chart's selection.
+  const chartRows = useMemo(() => periodSightings.filter(ev =>
+    matchesReview(ev, historyStatusFilter) &&
+    (historyAreaFilter === 'ALL' || ev.normalized_area === historyAreaFilter)
+  ), [periodSightings, historyStatusFilter, historyAreaFilter]);
 
-  const historyHourlyEvents = useMemo(
-    () =>
-      historyDateScopedEvents.filter((ev) => {
-        if (ev.suppressed_by_fault || ev.review_status === 'Incorrect Detection') return false;
-        if (historyPestFilter !== 'ALL' && ev.pest_type !== historyPestFilter) return false;
-        if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
-        if (historyStatusFilter === 'NEEDS_CHECK') {
-          return ev.review_status === 'New' || ev.review_status === 'To Check';
-        }
-        if (historyStatusFilter !== 'ALL' && historyStatusFilter !== 'Incorrect Detection') {
-          return ev.review_status === historyStatusFilter;
-        }
-        return true;
-      }),
-    [historyDateScopedEvents, historyPestFilter, historyAreaFilter, historyStatusFilter]
-  );
+  const historyDoughnutEvents = useMemo(() => chartRows.filter(ev =>
+    historyHourFilter === null || getIstHour(ev.observed_at) === historyHourFilter
+  ), [chartRows, historyHourFilter]);
+
+  const historyHourlyEvents = useMemo(() => chartRows.filter(ev =>
+    historyPestFilter === 'ALL' || ev.pest_type === historyPestFilter
+  ), [chartRows, historyPestFilter]);
 
   const pestDistribution = useMemo(
     () => buildPestDistributionData(historyDoughnutEvents),
@@ -421,8 +476,8 @@ export default function ShopkeeperPortal() {
   );
 
   const hourlyActivity = useMemo(
-    () => buildHourlyActivitySeries(historyHourlyEvents, shopAllEvents, windowRange),
-    [historyHourlyEvents, shopAllEvents, windowRange]
+    () => buildHourlyActivitySeries(historyHourlyEvents, verifiedPestSightings, windowRange),
+    [historyHourlyEvents, verifiedPestSightings, windowRange]
   );
 
   const inspectionProgress = useMemo(
@@ -432,16 +487,7 @@ export default function ShopkeeperPortal() {
 
   // Final filtered records shared by List View and Photo View
   const filteredSightingHistory = useMemo(
-    () =>
-      historyBaseBeforeStatus.filter((ev) => {
-        if (historyStatusFilter === 'NEEDS_CHECK') {
-          return ev.review_status === 'New' || ev.review_status === 'To Check';
-        }
-        if (historyStatusFilter !== 'ALL' && ev.review_status !== historyStatusFilter) {
-          return false;
-        }
-        return true;
-      }),
+    () => historyBaseBeforeStatus.filter(ev => matchesReview(ev, historyStatusFilter)),
     [historyBaseBeforeStatus, historyStatusFilter]
   );
 
@@ -484,13 +530,12 @@ export default function ShopkeeperPortal() {
     setActiveTab('sightings');
   };
 
-  const handleOpenSightingModal = async (ev, listForNav = null) => {
-    setGalleryModalList(listForNav);
-    setSelectedEvent(events.find(item => item.event_id === ev.event_id) || ev);
-    const enriched = await ensureEventImage(ev);
-    if (enriched?.image_url) {
-      setSelectedEvent(prev => prev?.event_id === ev.event_id ? { ...prev, image_url: enriched.image_url } : prev);
-    }
+  // Keep the gallery order stable when a review removes a row from a filtered list.
+  // Read the selected record from context to pick up new URLs and saved reviews.
+  const handleOpenSightingModal = (ev, listForNav = null) => {
+    setGallerySnapshot(listForNav);
+    setSelectedId(ev.event_id);
+    void ensureEventImage(events.find(item => item.event_id === ev.event_id) || ev);
   };
 
   const changePeriod = (next) => {
@@ -551,11 +596,12 @@ export default function ShopkeeperPortal() {
     </div>
   );
 
-  // Modal prev/next navigation helper
-  const galleryIndex =
-    galleryModalList && selectedEvent
-      ? galleryModalList.findIndex((item) => item.event_id === selectedEvent.event_id)
-      : -1;
+  // Latest Sighting only browses pending alerts. Keep the current photo visible
+  // after a save until the viewer navigates away or closes the dialog.
+  const galleryModalList = gallerySnapshot ?? (selectedId && historyBaseBeforeStatus.filter(ev =>
+    ev.event_id === selectedId || matchesReview(ev, 'New')
+  ));
+  const galleryIndex = galleryModalList?.findIndex(item => item.event_id === selectedId) ?? -1;
 
   return (
     <AppShell
@@ -805,9 +851,7 @@ export default function ShopkeeperPortal() {
                           </div>
                         </div>
                       </div>
-                      <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                        {reviewLabel(ev.review_status)}
-                      </span>
+                      <ReviewBadge status={ev.review_status} />
                     </button>
                   );
                 })}
@@ -966,7 +1010,7 @@ export default function ShopkeeperPortal() {
             <LatestSighting
               key={pending.event_id}
               event={pending}
-              inspect={() => handleOpenSightingModal(pending, historyBaseBeforeStatus)}
+              inspect={() => handleOpenSightingModal(pending)}
               review={updateEventReview}
             />
           ) : historyBaseBeforeStatus.length > 0 && (
@@ -1354,7 +1398,7 @@ export default function ShopkeeperPortal() {
                         flexShrink: 0,
                       }}
                     />
-                    <strong>{seg.count}</strong> {seg.count === 1 ? seg.label : seg.plural} ({seg.pct}%)
+                    <strong>{seg.count}</strong> {seg.label} ({seg.pct}%)
                   </button>
                 );
               })}
@@ -1417,11 +1461,9 @@ export default function ShopkeeperPortal() {
                   }}
                 >
                   <option value="ALL">All statuses</option>
-                  <option value="NEEDS_CHECK">All pending reviews</option>
-                  <option value="New">Needs review</option>
-                  <option value="To Check">To Check</option>
-                  <option value="Checked">Checked</option>
-                  <option value="Incorrect Detection">Incorrect Detection</option>
+                  {Object.entries(reviewLabels).map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>
+                  )}
                 </select>
               </div>
 
@@ -1487,7 +1529,7 @@ export default function ShopkeeperPortal() {
                       setHistoryPage(1);
                     }}
                   >
-                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'All pending reviews' : reviewLabel(historyStatusFilter)} <X size={12} />
+                    Status: {reviewLabels[historyStatusFilter]} <X size={12} />
                   </button>
                 )}
               </div>
@@ -1521,7 +1563,7 @@ export default function ShopkeeperPortal() {
                 </div>
               </div>
             ) : historyViewMode === 'list' ? (
-              <div className="table-wrap">
+              <div className="table-wrap sighting-table">
                 <table>
                   <thead>
                     <tr>
@@ -1530,18 +1572,13 @@ export default function ShopkeeperPortal() {
                       <th>Photo</th>
                       <th>Pest</th>
                       <th>Status</th>
-                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {paginatedSightings.map((ev) => {
                       const sp = ev.pest_type ? PEST_META[ev.pest_type] : PEST_META.OTHER;
-                      const isChecked = ev.review_status === 'Checked';
                       return (
-                        <tr
-                          key={ev.event_id}
-                          style={{ background: isChecked ? '#f0fdf4' : undefined }}
-                        >
+                        <tr key={ev.event_id}>
                           <td style={{ whiteSpace: 'nowrap' }}>{formatIstDateTime(ev.observed_at)}</td>
                           <td>
                             <strong>{ev.location}</strong>
@@ -1551,9 +1588,11 @@ export default function ShopkeeperPortal() {
                             <button
                               type="button"
                               onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
-                              style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' }}
+                              className="sighting-thumb"
+                              aria-label={`Open ${sp.label} photo, ${ev.location}, ${formatIstDateTime(ev.observed_at)} IST`}
                             >
                               <NightVisionSnapshot event={ev} thumb />
+                              <span><ZoomIn size={14} /></span>
                             </button>
                           </td>
                           <td>
@@ -1561,21 +1600,7 @@ export default function ShopkeeperPortal() {
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
                           </td>
                           <td>
-                            <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                              {reviewLabel(ev.review_status)}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
-                              >
-                                <Eye size={13} />
-                                Inspect
-                              </button>
-                            </div>
+                            <ReviewBadge status={ev.review_status} />
                           </td>
                         </tr>
                       );
@@ -1588,7 +1613,7 @@ export default function ShopkeeperPortal() {
                 {paginatedSightings.map((ev) => {
                   const sp = ev.pest_type ? PEST_META[ev.pest_type] : PEST_META.OTHER;
                   return (
-                    <div
+                    <button type="button"
                       key={`photo-${ev.event_id}`}
                       onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
                       className="photo-view-card"
@@ -1599,9 +1624,7 @@ export default function ShopkeeperPortal() {
                         <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {sp.emoji} {sp.label}
                         </span>
-                        <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                          {reviewLabel(ev.review_status)}
-                        </span>
+                        <ReviewBadge status={ev.review_status} />
                       </div>
                       <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
                         {ev.location}
@@ -1609,7 +1632,7 @@ export default function ShopkeeperPortal() {
                       <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                         {formatIstDateTime(ev.observed_at)} IST
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1797,125 +1820,16 @@ export default function ShopkeeperPortal() {
         </div>
       )}
 
-      {/* DETAILED SIGHTING INSPECTION MODAL (with Prev / Next gallery navigation) */}
       {selectedEvent && (
-        <div className="modal-backdrop" onClick={() => setSelectedEvent(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header">
-              <div>
-                <div className="card-title">
-                  {selectedEvent.pest_type
-                    ? `${PEST_META[selectedEvent.pest_type]?.emoji || '🐾'} ${PEST_META[selectedEvent.pest_type]?.label || 'Pest'} Detected`
-                    : 'Sighting Details'}
-                </div>
-                <div className="card-desc">
-                  {selectedEvent.location} · {formatIstDateTime(selectedEvent.observed_at)} IST
-                </div>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedEvent(null)}>
-                Close
-              </button>
-            </div>
-
-            <div className="card-desc" style={{ marginBottom: '8px' }}>
-              {selectedEvent.location_detail}
-              {selectedEvent.suppressed_by_fault && (
-                <div>
-                  <FaultNotice event={selectedEvent} /> An open device fault overlaps this capture.
-                  Review the image before relying on the detection.
-                </div>
-              )}
-            </div>
-            <NightVisionSnapshot event={selectedEvent} />
-
-            <div
-              className="grid-2"
-              style={{
-                marginTop: '14px',
-                padding: '12px 14px',
-                borderRadius: '10px',
-                background: 'var(--bg-subtle)',
-                fontSize: '13.5px',
-              }}
-            >
-              <div>
-                <strong>Store Area:</strong> {selectedEvent.location}
-              </div>
-              <div>
-                <strong>Status:</strong>{' '}
-                <span className={`badge ${getReviewBadgeClass(selectedEvent.review_status)}`}>
-                  {reviewLabel(selectedEvent.review_status)}
-                </span>
-              </div>
-              <div>
-                <strong>Date &amp; Time:</strong> {formatIstDateTime(selectedEvent.observed_at)} IST
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px', flexWrap: 'wrap', gap: '10px' }}>
-              {reviewError && <p role="alert">{reviewError}</p>}
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={async () => {
-                    const saved = await updateEventReview(selectedEvent.event_id, 'To Check');
-                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
-                      ? { ...prev, review_status: 'To Check' } : prev);
-                  }}
-                >
-                  To Check
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  onClick={async () => {
-                    const saved = await updateEventReview(selectedEvent.event_id, 'Checked');
-                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
-                      ? { ...prev, review_status: 'Checked' } : prev);
-                  }}
-                >
-                  <CheckCircle2 size={15} />
-                  Checked
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={async () => {
-                    const saved = await updateEventReview(selectedEvent.event_id, 'Incorrect Detection');
-                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
-                      ? { ...prev, review_status: 'Incorrect Detection' } : prev);
-                  }}
-                >
-                  Incorrect Detection
-                </button>
-              </div>
-
-              {galleryModalList && galleryModalList.length > 1 && galleryIndex >= 0 && (
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={galleryIndex === 0}
-                    onClick={() => handleOpenSightingModal(galleryModalList[galleryIndex - 1], galleryModalList)}
-                  >
-                    <ChevronLeft size={15} />
-                    Prev
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={galleryIndex >= galleryModalList.length - 1}
-                    onClick={() => handleOpenSightingModal(galleryModalList[galleryIndex + 1], galleryModalList)}
-                  >
-                    Next
-                    <ChevronRight size={15} />
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <PhotoDialog
+          event={selectedEvent}
+          index={galleryIndex}
+          total={galleryIndex < 0 ? 1 : galleryModalList.length}
+          navigate={i => handleOpenSightingModal(galleryModalList[i], gallerySnapshot)}
+          close={() => { setSelectedId(null); setGallerySnapshot(null); }}
+          review={updateEventReview}
+          error={reviewError}
+        />
       )}
 
       {/* EQUIPMENT DETAILS MODAL */}

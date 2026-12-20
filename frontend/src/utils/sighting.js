@@ -19,5 +19,26 @@ export function captureSource(event) {
 
 // The history is newest first. A status filter only changes the records below the queue.
 export function nextPending(rows) {
-  return rows.find(row => ['New', 'To Check'].includes(row.review_status));
+  return rows.find(row => matchesReview(row, 'New'));
+}
+
+// Retain the existing review API values so saved reviews need no migration.
+export const FALSE_DETECTION = 'Incorrect Detection';
+export const reviewLabels = {
+  New: 'Unread',
+  Checked: 'Reviewed',
+  [FALSE_DETECTION]: 'False detection',
+};
+
+export function reviewKey(status) {
+  return status === 'To Check' ? 'New' : status;
+}
+
+export function matchesReview(event, filter) {
+  return filter === 'ALL' || reviewKey(event.review_status) === filter;
+}
+
+export function isChartSighting(event) {
+  return event.status === 'PEST_DETECTED' && !event.suppressed_by_fault &&
+    event.review_status !== FALSE_DETECTION;
 }

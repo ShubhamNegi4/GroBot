@@ -1,3 +1,4 @@
+import { FALSE_DETECTION, matchesReview, reviewLabels } from './sighting.js';
 import { CONFIGURED_STORE_AREAS, PEST_META } from '../data/mockGrobotData.js';
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -345,34 +346,16 @@ export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, range)
   return { series, maxCount, peakHours, insight };
 }
 
-/**
- * Computes Inspection Progress counts and percentages across the 4 review statuses.
- */
+// A false detection remains searchable in history, outside the review workload.
 export function computeInspectionProgress(eventsList) {
-  const total = eventsList.length;
-  const defs = [
-    { key: 'New', label: 'Needs review', plural: 'Needs review', color: '#ef4444', bg: '#fef2f2', border: '#fecaca' },
-    { key: 'To Check', label: 'To Check', plural: 'To Check', color: '#f59e0b', bg: '#fffbeb', border: '#fde68a' },
-    { key: 'Checked', label: 'Checked', plural: 'Checked', color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
-    {
-      key: 'Incorrect Detection',
-      label: 'Incorrect Detection',
-      plural: 'Incorrect Detections',
-      color: '#64748b',
-      bg: '#f1f5f9',
-      border: '#cbd5e1',
-    },
-  ];
-
-  const segments = defs.map((def) => {
-    const count = eventsList.filter((ev) => ev.review_status === def.key).length;
-    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-    return { ...def, count, pct };
+  const rows = eventsList.filter(event => event.review_status !== FALSE_DETECTION);
+  const total = rows.length;
+  const segments = [
+    { key: 'New', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+    { key: 'Checked', color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
+  ].map(def => {
+    const count = rows.filter(event => matchesReview(event, def.key)).length;
+    return { ...def, label: reviewLabels[def.key], count, pct: total ? Math.round(count / total * 100) : 0 };
   });
-
-  const pendingCount =
-    (segments.find((s) => s.key === 'New')?.count || 0) +
-    (segments.find((s) => s.key === 'To Check')?.count || 0);
-
-  return { total, segments, pendingCount };
+  return { total, segments, pendingCount: segments[0].count };
 }

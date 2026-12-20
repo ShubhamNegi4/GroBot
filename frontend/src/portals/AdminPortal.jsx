@@ -1,4 +1,5 @@
-import { confidenceText } from '../utils/sighting';
+import { toIstDate } from '../utils/shopAnalytics';
+import { confidenceText, isChartSighting } from '../utils/sighting';
 import React, { useMemo, useState } from 'react';
 import {
   Globe,
@@ -45,43 +46,27 @@ export default function AdminPortal() {
   const [shopFilter, setShopFilter] = useState('ALL');
   const [selectedEvent, setSelectedEvent] = useState(null);
 
-  const totalConfirmed =
-    cloudState.summary?.confirmed_events ??
-    shops.reduce((sum, s) => sum + s.confirmedTotal, 0);
+  // Raw AWS summaries predate review decisions. Count the same reviewed rows as My Shop.
+  const chartEvents = useMemo(() => events.filter(isChartSighting), [events]);
+  const totalConfirmed = chartEvents.length;
   const openTickets = tickets.filter((t) => t.status !== 'Resolved & Verified');
   const healthyShops = shops.filter((s) => s.devices.every((d) => d.status === 'Healthy')).length;
 
-  const shopBarData = useMemo(
-    () =>
-      shops.map((s) => ({
-        shop: s.shop_id,
-        confirmed: s.confirmedTotal,
-        patrol: s.patrolCount,
-        pir: s.pirCount,
-      })),
-    [shops]
-  );
+  const shopBarData = useMemo(() => shops.map(s => {
+    const rows = chartEvents.filter(e => e.shop_id === s.shop_id);
+    const pir = rows.filter(e => e.trigger_source === 'PIR').length;
+    return { shop: s.shop_id, confirmed: rows.length, patrol: rows.length - pir, pir };
+  }), [shops, chartEvents]);
 
-  const speciesChartData = useMemo(() => {
-    const byPest = cloudState.globalDiagnostics?.by_pest || {};
-    return Object.entries(PEST_META).map(([key, meta]) => {
-      const matching = events.filter((e) => e.pest_type === key);
-      const pir = matching.filter((e) => e.trigger_source === 'PIR').length;
-      const camera = matching.filter((e) => e.trigger_source !== 'PIR').length;
-      const total = byPest[key] ?? matching.length;
-      return {
-        key,
-        name: meta.label,
-        camera,
-        pir,
-        total,
-      };
-    });
-  }, [cloudState.globalDiagnostics, events]);
+  const speciesChartData = useMemo(() => Object.entries(PEST_META).map(([key, meta]) => {
+    const rows = chartEvents.filter(e => e.pest_type === key);
+    const pir = rows.filter(e => e.trigger_source === 'PIR').length;
+    return { key, name: meta.label, camera: rows.length - pir, pir, total: rows.length };
+  }), [chartEvents]);
 
   const pirZoneHotspots = useMemo(() => {
     const map = new Map();
-    events.forEach((ev) => {
+    chartEvents.forEach((ev) => {
       if (ev.trigger_source === 'PIR' && ev.pir_device_id) {
         const cur = map.get(ev.pir_device_id) || {
           id: ev.pir_device_id,
@@ -93,18 +78,19 @@ export default function AdminPortal() {
       }
     });
     return Array.from(map.values()).sort((a, b) => a.id.localeCompare(b.id));
-  }, [events]);
+  }, [chartEvents]);
 
   const dailyTimeline = useMemo(() => {
-    const raw = cloudState.globalDiagnostics?.daily_confirmed || [];
-    return raw.map((d) => {
-      const dt = new Date(`${d.date}T00:00:00`);
-      const label = Number.isNaN(dt.getTime())
-        ? d.date
-        : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-      return { date: label, count: d.count };
+    const byDate = new Map();
+    chartEvents.forEach(event => {
+      const day = toIstDate(event.observed_at)?.toISOString().slice(0, 10);
+      if (day) byDate.set(day, (byDate.get(day) || 0) + 1);
     });
-  }, [cloudState.globalDiagnostics]);
+    return [...byDate.keys()].sort().map(day => ({
+      date: new Date(day).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }),
+      count: byDate.get(day),
+    }));
+  }, [chartEvents]);
 
   const filteredEvents = events.filter((ev) =>
     shopFilter === 'ALL' ? true : ev.shop_id === shopFilter
@@ -345,7 +331,7 @@ export default function AdminPortal() {
                         <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{s.area}</div>
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
-                        {s.confirmedTotal}
+                        {shopBarData.find(row => row.shop === s.shop_id)?.confirmed ?? 0}
                       </td>
                       <td className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                         {s.lastHeartbeat}
