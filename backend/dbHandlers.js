@@ -266,6 +266,13 @@ export async function handleCreateTicket(payload, req = null) {
   if (guard.user?.role === 'shopkeeper') {
     doc.ticket_id = 'TKT-' + randomUUID();
     doc.status = 'Open';
+    doc.origin = 'shopkeeper';
+    doc.assigned_to = 'Technician';
+    doc.diagnostics = [
+      {id:'d1',label:'Check wiring and power',passed:false},
+      {id:'d2',label:'Test the device after repair',passed:false},
+      {id:'d3',label:'Confirm normal readings',passed:false}
+    ];
   }
   let dbSaved = false;
 
@@ -279,25 +286,10 @@ export async function handleCreateTicket(payload, req = null) {
     dbSaved = false;
   }
 
-  const emailNotification = await sendTechnicianFaultEmail(doc, {
-    trigger: payload?.trigger === 'auto' ? 'auto' : 'manual',
-  });
-
-  if (!dbSaved) {
-    return {
-      status: 201,
-      body: {
-        ok: true,
-        persistedToMongo: false,
-        ticket: {
-          ...doc,
-          email_notified: Boolean(emailNotification?.sent),
-          email_status: emailNotification,
-        },
-        emailNotification,
-      },
-    };
-  }
+  if (!dbSaved) return { status:503, body:{ok:false,error:'Ticket was not saved.'} };
+  // Stream notifications only follow committed inserts. Do not send duplicate SMTP mail.
+  const emailNotification = process.env.GROBOT_AWS_CONFIG ? null :
+    await sendTechnicianFaultEmail(doc, {trigger:payload?.trigger === 'auto'?'auto':'manual'}).catch(()=>null);
 
   return {
     status: 201,
@@ -325,6 +317,13 @@ export async function handleUpdateTicket(ticketId, payload, req = null) {
   }
   try {
     const db = await getDb();
+    if (ticketId.startsWith('TKT-')) {
+      const ticket=await db.collection('fault_tickets').findOne({ticket_id:ticketId});
+      if (!ticket) return {status:404,body:{ok:false,error:'Unknown ticket'}};
+      if (ticket.status==='Resolved & Verified') return {status:409,body:{ok:false,error:'Ticket already closed'}};
+      if (payload.status==='Resolved & Verified' && ticket.diagnostics?.some(d=>!d.passed))
+        return {status:409,body:{ok:false,error:'Complete the device checks first'}};
+    }
     const allowed = {};
     if (payload.status !== undefined) allowed.status = payload.status;
     if (payload.diagnostics !== undefined) allowed.diagnostics = payload.diagnostics;

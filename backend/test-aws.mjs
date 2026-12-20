@@ -59,3 +59,19 @@ for(let i=1;i<=8;i++){
 }
 assert.equal(logins,8);
 console.log('PASS AWS adapter, eight accounts, bad password, sessions, reviews, tickets, pagination and logout');
+const owner={viewer:{name:'test',role:'shopkeeper',shop_id:'SHOP-001'}};
+const tech={viewer:{name:'test tech',role:'technician'}};
+const payload={shop_id:'SHOP-001',device_id:'CAM-01',title:'Offline',description:'No image'};
+const created=await handlers.handleCreateTicket(payload,owner);
+assert.equal(created.status,201);
+const ticket=created.body.ticket;
+assert.equal(ticket.origin,'shopkeeper');
+assert.equal(ticket.diagnostics.length,3);
+assert((await handlers.handleGetState()).body.tickets.some(t=>t.ticket_id===ticket.ticket_id));
+const resolve={status:'Resolved & Verified',blocks_observations:false};
+assert.equal((await handlers.handleUpdateTicket(ticket.ticket_id,resolve,owner)).status,403);
+assert.equal((await handlers.handleUpdateTicket(ticket.ticket_id,resolve,tech)).status,409);
+assert.equal((await handlers.handleUpdateTicket(ticket.ticket_id,{diagnostics:ticket.diagnostics.map(d=>({...d,passed:true}))},tech)).status,200);
+assert.equal((await handlers.handleUpdateTicket(ticket.ticket_id,resolve,tech)).status,200);
+assert.equal((await handlers.handleGetState('SHOP-001')).body.tickets.find(t=>t.ticket_id===ticket.ticket_id).status,resolve.status);
+console.log('PASS shop to technician, checklist, resolution and shop state');

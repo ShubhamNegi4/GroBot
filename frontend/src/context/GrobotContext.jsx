@@ -226,7 +226,7 @@ export function GrobotProvider({ children }) {
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
         const [awsBundle, mongoState, cfgRes] = await Promise.all([
-          fetchAllCloudData({ shopId, days, forceRefresh }).catch((err) => ({
+          fetchAllCloudData({ shopId, days, forceRefresh, technician: viewer.role==='technician' }).catch((err) => ({
             shops: [],
             summary: null,
             globalDiagnostics: null,
@@ -274,7 +274,7 @@ export function GrobotProvider({ children }) {
               events: mongoBoot.events || [],
               eventsTotal: mongoBoot.events?.length || 0,
               images: [],
-              faults: mongoBoot.tickets || [],
+              faults: [],
               deviceHealth: [],
               warnings: awsBundle.warnings || [],
             };
@@ -429,9 +429,9 @@ export function GrobotProvider({ children }) {
         }
 
         const openFaultsForEmail = mappedFaults.filter(
-          (t) => t.status !== 'Resolved & Verified'
+          (t) => !t.ticket_id.startsWith('TKT-') && t.status !== 'Resolved & Verified'
         );
-        if (viewer.role !== 'shopkeeper' && openFaultsForEmail.length > 0) {
+        if (viewer.role === 'admin' && openFaultsForEmail.length > 0) {
           notifyTechnicianFaults({ faults: openFaultsForEmail, trigger: 'auto' })
             .then((mailRes) => {
               if (sequence !== syncSequence.current || !mailRes?.ok || !Array.isArray(mailRes.results)) return;
@@ -668,73 +668,70 @@ export function GrobotProvider({ children }) {
     }
   };
 
-  const toggleTicketDiagnostic = (ticketId, diagId) => {
-    setTickets((prev) =>
-      prev.map((t) => {
-        if (t.ticket_id !== ticketId) return t;
-        const nextDiags = t.diagnostics.map((d) =>
-          d.id === diagId ? { ...d, passed: !d.passed } : d
-        );
-        setTicketOverrides((o) => ({
-          ...o,
-          [ticketId]: { ...(o[ticketId] || {}), diagnostics: nextDiags },
-        }));
-        updateMongoTicket(ticketId, {
-          diagnostics: nextDiags,
-          shop_id: t.shop_id,
-          device_id: t.device_id,
-          title: t.title,
-          severity: t.severity,
-        }).catch(() => {});
-        return { ...t, diagnostics: nextDiags };
-      })
-    );
-  };
+  const ticketBusy = useRef(false);
+  const ticketEpoch = useRef(0);
+  const installTickets = useCallback((rows) => {
+    setTickets(rows);
+    setShops(prev=>prev.map(shop=>({...shop,
+      devices:buildDeviceListForShop(shop.shop_id, cloudState.deviceHealth || [],rows)})));
+    setEvents(prev=>prev.map(ev=>{
+      const fault=rows.some(t=>t.shop_id===ev.shop_id && t.status!=='Resolved & Verified' &&
+        (t.device_id===ev.pir_device_id || t.device_id===ev.camera_id) &&
+        t.first_seen && Date.parse(ev.observed_at)>=Date.parse(t.first_seen));
+      return fault===ev.suppressed_by_fault?ev:{...ev,suppressed_by_fault:fault};
+    }));
+  },[cloudState.deviceHealth]);
 
-  const updateTicketStatus = (ticketId, nextStatus, resolutionNote) => {
-    setTickets((prev) =>
-      prev.map((t) => {
-        if (t.ticket_id !== ticketId) return t;
-        const patch = {
-          status: nextStatus,
-          notes: resolutionNote || t.notes,
-          blocks_observations: nextStatus === 'Resolved & Verified' ? false : t.blocks_observations,
-        };
-        setTicketOverrides((o) => ({
-          ...o,
-          [ticketId]: { ...(o[ticketId] || {}), ...patch },
-        }));
-        updateMongoTicket(ticketId, {
-          ...patch,
-          shop_id: t.shop_id,
-          device_id: t.device_id,
-          title: t.title,
-          severity: t.severity,
-        }).catch(() => {});
-        setShops((prevShops) =>
-          prevShops.map((s) =>
-            s.shop_id === t.shop_id
-              ? {
-                  ...s,
-                  devices: s.devices.map((d) =>
-                    d.id === t.device_id
-                      ? {
-                          ...d,
-                          status: mapTicketStatusToEquipmentCondition(nextStatus),
-                          lastCheck: 'Just updated',
-                          ticketStatus: nextStatus === 'Resolved & Verified' ? null : nextStatus,
-                        }
-                      : d
-                  ),
-                }
-              : s
-          )
-        );
-        return { ...t, ...patch };
-      })
-    );
-  };
+  // Poll only the small state endpoint, never the image feed.
+  useEffect(()=>{
+    if(!user || cloudState.loading) return;
+    let stopped=false, running=false;
+    async function poll(){
+      if(document.hidden || running || ticketBusy.current) return;
+      const epoch=ticketEpoch.current;
+      running=true;
+      try {
+        const result=await fetchMongoState(user.shopId);
+        if(stopped || ticketBusy.current || epoch!==ticketEpoch.current || !result.ok || !result.connected) return;
+        const fresh=result.tickets.filter(t=>!user.shopId || t.shop_id===user.shopId);
+        const ids=new Set(tickets.map(t=>t.ticket_id));
+        const merged=tickets.map(t=>({...t,...fresh.find(r=>r.ticket_id===t.ticket_id)}));
+        const next=[...fresh.filter(t=>!ids.has(t.ticket_id)),...merged];
+        if(JSON.stringify(next)!==JSON.stringify(tickets)) installTickets(next);
+      } catch { /* Retain last saved state during a network interruption. */ }
+      finally {running=false;}
+    }
+    const id=setInterval(poll,30000);
+    document.addEventListener('visibilitychange',poll);
+    return ()=>{stopped=true;clearInterval(id);document.removeEventListener('visibilitychange',poll);};
+  },[user,tickets,cloudState.loading,installTickets]);
 
+  async function persistTicket(t,patch){
+    if(ticketBusy.current) return false;
+    ticketBusy.current=true;
+    ticketEpoch.current++;
+    try{
+      const response=patch ? await updateMongoTicket(t.ticket_id,{...patch,shop_id:t.shop_id,
+        device_id:t.device_id,title:t.title,severity:t.severity}) : await createMongoTicket(t);
+      if(!response?.ok || !response.ticket || response.persistedToMongo===false) throw Error();
+      if(viewerRef.current!==user) return false;
+      const saved={...t,...response.ticket};
+      installTickets(patch?tickets.map(row=>row.ticket_id===t.ticket_id?saved:row):[saved,...tickets]);
+      return true;
+    }catch{
+      window.alert('Could not save the service request. Refresh and try again.');
+      return false;
+    }finally{ticketBusy.current=false;}
+  }
+  const toggleTicketDiagnostic=(id,diag)=>{
+    const t=tickets.find(row=>row.ticket_id===id);
+    if(t) return persistTicket(t,{diagnostics:t.diagnostics.map(d=>d.id===diag?{...d,passed:!d.passed}:d)});
+  };
+  const updateTicketStatus=(id,status,note)=>{
+    const t=tickets.find(row=>row.ticket_id===id);
+    if(t) return persistTicket(t,{status,notes:note||t.notes,
+      blocks_observations:status==='Resolved & Verified'?false:t.blocks_observations});
+  };
   const createFaultTicket = ({ shop_id, device_id, component, severity, title, description }) => {
     const shopObj = shops.find((s) => s.shop_id === shop_id);
     const unitMeta = STORE_MONITORING_UNITS.find((u) => u.id === device_id);
@@ -744,7 +741,7 @@ export function GrobotProvider({ children }) {
         (severity || workflowConfig?.maintenance?.defaultSeverity) === 'High');
 
     const newTicket = {
-      ticket_id: `TKT-LOCAL-${Math.floor(100 + Math.random() * 899)}`,
+      ticket_id: `TKT-${crypto.randomUUID()}`,
       shop_id,
       shop_name: shopObj ? shopObj.name : shop_id,
       device_id,
@@ -769,37 +766,7 @@ export function GrobotProvider({ children }) {
       email_notified: false,
       trigger: 'manual',
     };
-    setTickets((prev) => [newTicket, ...prev]);
-    createMongoTicket(newTicket)
-      .then((res) => {
-        if (!res?.emailNotification) return;
-        setTickets((prev) =>
-          prev.map((t) =>
-            t.ticket_id === newTicket.ticket_id
-              ? {
-                  ...t,
-                  email_notified: Boolean(res.emailNotification.sent || res.emailNotification.alreadySent),
-                  email_status: res.emailNotification,
-                }
-              : t
-          )
-        );
-      })
-      .catch(() => {});
-    setShops((prev) =>
-      prev.map((s) =>
-        s.shop_id === shop_id
-          ? {
-              ...s,
-              devices: s.devices.map((d) =>
-                d.id === device_id
-                  ? { ...d, status: 'Needs Repair', lastCheck: 'Service requested', faultTitle: title }
-                  : d
-              ),
-            }
-          : s
-      )
-    );
+    return persistTicket(newTicket);
   };
 
   const downloadCsvReport = (shopId) => {

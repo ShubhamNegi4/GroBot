@@ -68,6 +68,7 @@ export default async function handler(req, res) {
     if (method === 'GET' && subPath === 'state') {
       const shopId = req.viewer?.role === 'shopkeeper' ? req.viewer.shop_id : urlObj.searchParams.get('shop_id');
       const out = await handleGetState(shopId);
+      if(req.viewer?.role==='technician' && out.body.ok) out.body.reviews=[];
       res.status(out.status).json(out.body);
       return;
     }
@@ -97,6 +98,7 @@ export default async function handler(req, res) {
 
     if (method === 'GET' && subPath === 'auth/me') {
       const out = await handleGetMe(req);
+      if (out.status === 401) out.body.store = process.env.GROBOT_AWS_CONFIG ? 'aws' : 'atlas';
       res.status(out.status).json(out.body);
       return;
     }

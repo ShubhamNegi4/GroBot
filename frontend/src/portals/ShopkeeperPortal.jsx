@@ -173,7 +173,7 @@ function LatestSighting({ event, inspect, review }) {
             {reviewLabel(event.review_status)}
           </span>
         </div>
-        <h2>{'Possible ' + pest.toLowerCase()} in the {area}</h2>
+        <h2>{pest} detected in the {area}</h2>
         <p>{event.location_detail && event.location_detail + ' · '}{formatIstDateTime(event.observed_at)} IST</p>
         <FaultNotice event={event} />
         <p className="review-guidance">{guidance}</p>
@@ -523,10 +523,10 @@ export default function ShopkeeperPortal() {
     setHeaderRange(next);
   };
 
-  const handleReportIssue = (e) => {
+  const handleReportIssue = async (e) => {
     e.preventDefault();
     const unitObj = STORE_MONITORING_UNITS.find((u) => u.id === faultForm.device_id);
-    createFaultTicket({
+    const saved = await createFaultTicket({
       shop_id: currentShop.shop_id,
       device_id: faultForm.device_id,
       component: unitObj ? unitObj.formalName : 'Store Unit',
@@ -534,6 +534,7 @@ export default function ShopkeeperPortal() {
       title: faultForm.title.trim() || `Issue reported on ${unitObj?.formalName || 'Equipment'}`,
       description: faultForm.description.trim() || 'Requested technician inspection.',
     });
+    if (!saved) return;
     setFaultModalOpen(false);
     setFaultForm({ device_id: 'CAM-01', severity: 'High', title: '', description: '' });
   };

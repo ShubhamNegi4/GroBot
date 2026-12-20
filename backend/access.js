@@ -7,6 +7,7 @@ const publicRoutes = new Set(['auth/signin', 'auth/logout', 'auth/me']);
 
 // Only allow explicitly supported resources. Resolve store scope from the signed-in account.
 export function scopeCloud(user, route, params) {
+  if (user.role==='technician' && !['faults','device-health'].includes(route)) return denied;
   if (!cloudRoutes.has(route)) return denied;
   const allowed = new Set(['shop_id', 'offset', 'limit', 'days', 'nocache']);
   for (const key of params.keys()) {
@@ -26,6 +27,8 @@ export async function authorize(req, kind, route, params) {
   if (!auth.authenticated) return { status: auth.status, error: auth.error };
   const user = auth.user;
   if (kind === 'cloud') return req.method === 'GET' ? scopeCloud(user, route, params) : denied;
+  if (user.role==='technician' && !['state','config','tickets'].includes(route) &&
+      !(req.method==='PATCH' && /^tickets\/[^/]+$/.test(route))) return denied;
   if (route === 'auth/signup' || ['auth/users','health','sync-aws'].includes(route)) {
     return user.role === 'admin' ? { user } : denied;
   }

@@ -87,7 +87,7 @@ export async function fetchShopImages(shopId, limit = 100, target = null) {
 }
 
 export async function fetchAllCloudData({
-  shopId, days = 'all', forceRefresh = false,
+  shopId, days = 'all', forceRefresh = false, technician = false,
 } = {}) {
   const shopParam = shopId ? 'shop_id=' + encodeURIComponent(shopId) + '&' : '';
   const nocache = forceRefresh ? '&nocache=1' : '';
@@ -95,7 +95,7 @@ export async function fetchAllCloudData({
   const globalView = !shopId;
 
   // Store charts use scoped events. Reserve global reads for staff.
-  const tasks = {
+  const tasks = technician ? {faults:"/faults"+query, health:"/device-health"+query} : {
     ...(!shopId && { summary: '/summary?days=' + encodeURIComponent(days) + nocache }),
     faults: '/faults' + query,
     events: '/events?' + shopParam + 'limit=100&offset=0' + nocache,
@@ -149,7 +149,7 @@ export async function fetchAllCloudData({
 
   return {
     shops: shopsData?.shops || Object.keys(summaryData?.by_shop || {}),
-    eventsLoaded: Array.isArray(eventsData?.items),
+    eventsLoaded: technician || Array.isArray(eventsData?.items),
     summary: summaryData,
     globalDiagnostics: globalDiagData,
     shopDiagnostics: globalDiagData,
