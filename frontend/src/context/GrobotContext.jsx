@@ -23,6 +23,24 @@ import { mlScore, confidenceText } from '../utils/sighting';
 
 const GrobotContext = createContext(null);
 
+// The five-second camera demo used scripted labels. Keep these 38 records
+// in the AWS archive, but omit them from dashboard counts, photos and exports.
+const cameraDemoIds = new Set([
+  746, 748, 749, 750, 751, 752, 753, 754, 755, 756,
+  757, 758, 759, 760, 761, 762, 763, 764, 765, 766,
+  767, 768, 769, 770, 771, 772, 773, 774, 775, 776,
+  777, 778, 779, 780, 781, 786, 787, 788,
+].map(n => `SHOP-001-F${n}`));
+const cameraDemoStart = Date.parse('2026-12-18T17:11:00+05:30');
+const cameraDemoEnd = Date.parse('2026-12-18T17:16:00+05:30');
+
+function isCameraDemo(row) {
+  if (row.shop_id !== 'SHOP-001' || !cameraDemoIds.has(row.event_id)) return false;
+  const captured = Date.parse(row.observed_at);
+  return captured >= cameraDemoStart && captured < cameraDemoEnd &&
+    row.trigger_source !== 'PIR' && String(row.detection_mode).toUpperCase() !== 'ML';
+}
+
 function normalizeReviewStatus(status) {
   const s = String(status || '').trim();
   if (s === 'Seen' || s === 'Acknowledged' || s === 'To Check') return 'To Check';
@@ -342,6 +360,9 @@ export function GrobotProvider({ children }) {
           ])
         );
         const byShop = bundle.summary?.by_shop || {};
+        const scopedEvents = bundle.events.filter(ev => !shopId || ev.shop_id === shopId);
+        const visibleEvents = scopedEvents.filter(ev => !isCameraDemo(ev));
+        const hiddenCount = scopedEvents.length - visibleEvents.length;
 
         const tempShops = shopIds.map((sid) => {
           return (
@@ -370,12 +391,14 @@ export function GrobotProvider({ children }) {
         });
 
         const mergedShops = tempShops.map((meta) => {
-          const shopEventsSubset = bundle.events.filter((e) => e.shop_id === meta.shop_id);
+          const shopEventsSubset = visibleEvents.filter((e) => e.shop_id === meta.shop_id);
           const pirCount = shopEventsSubset.filter((e) => e.trigger_source === 'PIR').length;
           const camCount = shopEventsSubset.filter((e) => e.trigger_source !== 'PIR').length;
           return {
             ...meta,
-            confirmedTotal: byShop[meta.shop_id] ?? shopEventsSubset.length,
+            confirmedTotal: hiddenCount && meta.shop_id === 'SHOP-001'
+              ? shopEventsSubset.length
+              : byShop[meta.shop_id] ?? shopEventsSubset.length,
             pirCount,
             patrolCount: camCount,
             lastHeartbeat: bundle.missingShops?.includes(meta.shop_id) ? null : 'Synced',
@@ -383,7 +406,7 @@ export function GrobotProvider({ children }) {
           };
         });
 
-        const mappedEvents = bundle.events.filter(ev => !shopId || ev.shop_id === shopId).map((ev) => {
+        const mapEvent = (ev) => {
           const triggerSrc = ev.trigger_source === 'PIR' ? 'PIR' : 'CAMERA_PATROL';
           const rawLoc = ev.zone_name || ev.location || '';
           const normalizedArea = normalizeAreaName(rawLoc, ev.pir_device_id);
@@ -429,10 +452,12 @@ export function GrobotProvider({ children }) {
             review_status: normalizeReviewStatus(localOverride || ev.review_status || 'New'),
             verified_product_damage: null, // Never claim product damage unless verified in DB
           };
-        });
+        };
+        const mappedEvents = visibleEvents.map(mapEvent);
 
-        if (viewer.role === 'admin' && primaryReady && !bundle.missingShops?.length && mongoConnected && mappedEvents.length > 0) {
-          syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
+        // The snapshot is a fallback data source and retains the original rows.
+        if (viewer.role === 'admin' && primaryReady && !bundle.missingShops?.length && mongoConnected && scopedEvents.length > 0) {
+          syncMongoAwsSnapshot({ events: scopedEvents.slice(0, 100).map(mapEvent), faults: mappedFaults }).catch(() => {});
         }
 
         const openFaultsForEmail = mappedFaults.filter(
@@ -490,7 +515,7 @@ export function GrobotProvider({ children }) {
           error: null,
           lastSyncedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
           days,
-          totalEvents: bundle.summary?.confirmed_events ?? bundle.eventsTotal,
+          totalEvents: hiddenCount ? mappedEvents.length : bundle.summary?.confirmed_events ?? bundle.eventsTotal,
           summary: bundle.summary,
           globalDiagnostics: bundle.globalDiagnostics,
           shopDiagnostics: bundle.shopDiagnostics,
