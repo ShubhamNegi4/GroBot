@@ -442,6 +442,7 @@ export function GrobotProvider({ children }) {
             status: ev.status || 'PEST_DETECTED',
             pest_type: normalizedPest,
             confidence: mlScore(ev),
+            bbox_xyxy: ev.bbox_xyxy ?? null,
             data_source: source,
             model_version: ev.model_version || null,
             observed_at: ev.observed_at,

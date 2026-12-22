@@ -1,6 +1,42 @@
 import React, { useState, useEffect } from 'react';
 import { PEST_META } from '../data/mockGrobotData';
 
+import { mlScore, confidenceText } from '../utils/sighting';
+
+export function hasDetectionBox(event) {
+  const b = event?.bbox_xyxy;
+  return mlScore(event) != null && Array.isArray(b) && b.length === 4 &&
+    b.every(n => Number.isFinite(n) && n >= 0 && n <= 1) && b[2] > b[0] && b[3] > b[1];
+}
+
+// Match object-fit: contain with an SVG viewBox in the oriented photo's
+// pixel coordinates. The box stays aligned through letterboxing and resizes.
+export function DetectionPhoto({ event, alt, onError, showBox = true }) {
+  const [size, setSize] = useState(null);
+  const box = showBox && size && hasDetectionBox(event) ? event.bbox_xyxy : null;
+  const region = box && {
+    x: box[0] * size.w, y: box[1] * size.h,
+    width: (box[2] - box[0]) * size.w, height: (box[3] - box[1]) * size.h,
+    fill: 'none', vectorEffect: 'non-scaling-stroke',
+  };
+  return (
+    <span style={{ position: 'relative', display: 'block', width: '100%', height: '100%', minHeight: 0, minWidth: 0 }}>
+      <img src={event.image_url} alt={alt} referrerPolicy="no-referrer"
+        style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+        onLoad={({ currentTarget: img }) => setSize({ w: img.naturalWidth, h: img.naturalHeight })}
+        onError={onError} />
+      {region && (
+        <svg viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="xMidYMid meet"
+          role="img" aria-label={`Model box for ${event.pest_type} at ${confidenceText(event)} confidence`}
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+          <rect {...region} stroke="#06261e" strokeOpacity=".86" strokeWidth="4" />
+          <rect {...region} stroke="#57ffd4" strokeWidth="2" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 export default function NightVisionSnapshot({
   event,
   compact = false,
@@ -80,13 +116,7 @@ export default function NightVisionSnapshot({
     >
       {liveUrl ? (
         <div style={{ position: 'relative', height: compact ? '160px' : '260px', background: '#050e0a' }}>
-          <img
-            src={liveUrl}
-            alt={label}
-            referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-          />
+          <DetectionPhoto key={liveUrl} event={event} alt={label} onError={() => setImgError(true)} />
           {showProvenance && event?.is_test_record && (
             <div
               style={{
@@ -149,7 +179,7 @@ export default function NightVisionSnapshot({
           {event?.location || 'Store Area'} · {timestampLabel} IST
         </span>
         <span style={{ color: '#6ee7b7', flexShrink: 0, fontWeight: 600 }}>
-          {liveUrl ? 'Captured Photo' : 'Record'}
+          {mlScore(event) != null ? `ML ${confidenceText(event)}` : liveUrl ? 'Captured Photo' : 'Record'}
         </span>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { nextPending, matchesReview, isChartSighting, reviewKey, reviewLabels, FALSE_DETECTION } from '../utils/sighting';
+import { mlScore, confidenceText, nextPending, matchesReview, isChartSighting, reviewKey, reviewLabels, FALSE_DETECTION } from '../utils/sighting';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
@@ -46,7 +46,7 @@ import {
 } from 'recharts';
 import NeighbourhoodDemand from '../components/NeighbourhoodDemand';
 import AppShell from '../components/AppShell';
-import NightVisionSnapshot from '../components/NightVisionSnapshot';
+import NightVisionSnapshot, { DetectionPhoto, hasDetectionBox } from '../components/NightVisionSnapshot';
 import { useGrobot } from '../context/GrobotContext';
 import {
   PEST_META,
@@ -137,7 +137,9 @@ function ReviewBadge({ status }) {
 
 function PhotoDialog({ event, index, total, navigate, close, review, error }) {
   const dialog = useRef(null);
+  const [showBox, setShowBox] = useState(true);
   const [failedUrl, setFailedUrl] = useState(null);
+  const canShowBox = hasDetectionBox(event) && event.image_url && failedUrl !== event.image_url;
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const pest = PEST_META[event.pest_type]?.label || 'Pest';
@@ -185,11 +187,25 @@ function PhotoDialog({ event, index, total, navigate, close, review, error }) {
         <FaultNotice event={event} />
         <div className="photo-frame">
           {event.image_url && failedUrl !== event.image_url
-            ? <img key={event.image_url} src={event.image_url} referrerPolicy="no-referrer"
+            ? <DetectionPhoto key={event.image_url} event={event} showBox={showBox}
                 alt={`${event.location} · ${formatIstDateTime(event.observed_at)} IST`}
                 onError={() => setFailedUrl(event.image_url)} />
             : <span>Photo unavailable</span>}
         </div>
+        {mlScore(event) != null && (
+          <div className="photo-evidence">
+            <div>
+              <strong>Model confidence {confidenceText(event)}</strong>
+              <small>{event.event_id}{event.model_version && ' · ' + event.model_version}</small>
+            </div>
+            {canShowBox ? (
+              <button type="button" className="btn btn-secondary btn-sm" aria-pressed={showBox}
+                onClick={() => setShowBox(visible => !visible)}>
+                {showBox ? 'Hide box' : 'Show box'}
+              </button>
+            ) : !hasDetectionBox(event) && <small>No box saved</small>}
+          </div>
+        )}
         {total > 1 && <div className="photo-nav">
           <button className="btn btn-secondary btn-sm" disabled={saving || index <= 0} onClick={() => move(-1)}>
             <ChevronLeft size={17} /> Previous
@@ -1592,6 +1608,7 @@ export default function ShopkeeperPortal() {
                           </td>
                           <td>
                             {sp.label}
+                            {mlScore(ev) != null && <div className="location-detail">ML {confidenceText(ev)}</div>}
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
                           </td>
                           <td>
