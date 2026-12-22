@@ -196,7 +196,6 @@ function PhotoDialog({ event, index, total, navigate, close, review, error }) {
           <div className="photo-evidence" role="group" aria-label="Model prediction" aria-live="polite">
             <div>
               <strong>Model confidence {confidenceText(event)}</strong>
-              <small>{event.event_id}{event.model_version && ' · ' + event.model_version}</small>
             </div>
             {canShowBox ? (
               <button type="button" className="btn btn-secondary btn-sm" aria-pressed={showBox}
