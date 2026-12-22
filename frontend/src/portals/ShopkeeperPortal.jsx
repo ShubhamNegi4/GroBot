@@ -193,7 +193,7 @@ function PhotoDialog({ event, index, total, navigate, close, review, error }) {
             : <span>Photo unavailable</span>}
         </div>
         {mlScore(event) != null && (
-          <div className="photo-evidence">
+          <div className="photo-evidence" role="group" aria-label="Model prediction" aria-live="polite">
             <div>
               <strong>Model confidence {confidenceText(event)}</strong>
               <small>{event.event_id}{event.model_version && ' · ' + event.model_version}</small>
@@ -1608,7 +1608,7 @@ export default function ShopkeeperPortal() {
                           </td>
                           <td>
                             {sp.label}
-                            {mlScore(ev) != null && <div className="location-detail">ML {confidenceText(ev)}</div>}
+                            {mlScore(ev) != null && <div className="location-detail" title="Model confidence. Open the photo to inspect the detection.">ML {confidenceText(ev)}</div>}
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
                           </td>
                           <td>
