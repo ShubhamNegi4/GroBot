@@ -303,19 +303,9 @@ body:has(.sighting-dialog[open]) { overflow: hidden; }
 /* Sighting evidence */
 .photo-evidence {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px;
+  justify-content: flex-end;
   margin-top: 10px;
-  background: #eff7f2;
-  border-radius: 10px;
-  color: #183d30;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
 }
-.photo-evidence small { display: block; margin-top: 3px; font-size: 12px; color: #455f53; }
 .photo-evidence button { padding: 7px 12px; white-space: nowrap; }
 .sighting-dialog:has(.photo-evidence) .photo-frame { height: clamp(160px, calc(96dvh - 370px), 420px); }
 @media (max-width: 560px) {

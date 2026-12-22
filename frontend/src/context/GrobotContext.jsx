@@ -360,7 +360,12 @@ export function GrobotProvider({ children }) {
           ])
         );
         const byShop = bundle.summary?.by_shop || {};
-        const scopedEvents = bundle.events.filter(ev => !shopId || ev.shop_id === shopId);
+        // A stale fallback snapshot can still contain this deleted sighting.
+        const scopedEvents = bundle.events.filter(ev =>
+          (!shopId || ev.shop_id === shopId) &&
+          !(ev.shop_id === 'SHOP-001' && ev.event_id === 'SHOP-001-F878' &&
+            Date.parse(ev.observed_at) === Date.parse('2026-12-21T17:27:39+05:30'))
+        );
         const visibleEvents = scopedEvents.filter(ev => !isCameraDemo(ev));
         const hiddenCount = scopedEvents.length - visibleEvents.length;
 

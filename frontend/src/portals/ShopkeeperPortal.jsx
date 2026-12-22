@@ -1,4 +1,4 @@
-import { mlScore, confidenceText, nextPending, matchesReview, isChartSighting, reviewKey, reviewLabels, FALSE_DETECTION } from '../utils/sighting';
+import { nextPending, matchesReview, isChartSighting, reviewKey, reviewLabels, FALSE_DETECTION } from '../utils/sighting';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
@@ -192,17 +192,12 @@ function PhotoDialog({ event, index, total, navigate, close, review, error }) {
                 onError={() => setFailedUrl(event.image_url)} />
             : <span>Photo unavailable</span>}
         </div>
-        {mlScore(event) != null && (
-          <div className="photo-evidence" role="group" aria-label="Model prediction" aria-live="polite">
-            <div>
-              <strong>Model confidence {confidenceText(event)}</strong>
-            </div>
-            {canShowBox ? (
-              <button type="button" className="btn btn-secondary btn-sm" aria-pressed={showBox}
-                onClick={() => setShowBox(visible => !visible)}>
-                {showBox ? 'Hide box' : 'Show box'}
-              </button>
-            ) : !hasDetectionBox(event) && <small>No box saved</small>}
+        {canShowBox && (
+          <div className="photo-evidence">
+            <button type="button" className="btn btn-secondary btn-sm" aria-pressed={showBox}
+              onClick={() => setShowBox(visible => !visible)}>
+              {showBox ? 'Hide box' : 'Show box'}
+            </button>
           </div>
         )}
         {total > 1 && <div className="photo-nav">
@@ -1607,7 +1602,6 @@ export default function ShopkeeperPortal() {
                           </td>
                           <td>
                             {sp.label}
-                            {mlScore(ev) != null && <div className="location-detail" title="Model confidence. Open the photo to inspect the detection.">ML {confidenceText(ev)}</div>}
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
                           </td>
                           <td>

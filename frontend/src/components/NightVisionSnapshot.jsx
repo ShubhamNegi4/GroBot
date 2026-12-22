@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { PEST_META } from '../data/mockGrobotData';
 
-import { mlScore, confidenceText } from '../utils/sighting';
+import { mlScore } from '../utils/sighting';
 
 export function hasDetectionBox(event) {
   const b = event?.bbox_xyxy;
@@ -27,7 +27,7 @@ export function DetectionPhoto({ event, alt, onError, showBox = true }) {
         onError={onError} />
       {region && (
         <svg viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="xMidYMid meet"
-          role="img" aria-label={`Model box for ${event.pest_type} at ${confidenceText(event)} confidence`}
+          role="img" aria-label={`Detection box for ${event.pest_type}`}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
           <rect {...region} stroke="#06261e" strokeOpacity=".86" strokeWidth="4" />
           <rect {...region} stroke="#57ffd4" strokeWidth="2" />
@@ -179,7 +179,7 @@ export default function NightVisionSnapshot({
           {event?.location || 'Store Area'} · {timestampLabel} IST
         </span>
         <span style={{ color: '#6ee7b7', flexShrink: 0, fontWeight: 600 }}>
-          {mlScore(event) != null ? `ML ${confidenceText(event)}` : liveUrl ? 'Captured Photo' : 'Record'}
+          {liveUrl ? 'Captured Photo' : 'Record'}
         </span>
       </div>
     </div>
