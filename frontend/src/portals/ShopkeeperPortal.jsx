@@ -1809,9 +1809,11 @@ export default function ShopkeeperPortal() {
                     {dev.type}
                   </div>
                   <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{dev.area}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 'auto' }}>
-                    Last activity: {dev.lastCheck === 'Unavailable' ? 'Not reported yet' : dev.lastCheck}
-                  </div>
+                  {dev.lastCheck && dev.lastCheck !== 'Unavailable' && dev.lastCheck !== 'Recent' && (
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 'auto' }}>
+                      Last activity: {dev.lastCheck}
+                    </div>
+                  )}
                 </button>
               );
             })}
