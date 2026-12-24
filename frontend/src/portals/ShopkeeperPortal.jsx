@@ -386,8 +386,6 @@ export default function ShopkeeperPortal() {
     [tickets, currentShop.shop_id]
   );
 
-  const workingDevicesCount = currentShop.devices.filter((d) => d.status === 'Working').length;
-  const hasAnyUnavailable = currentShop.devices.some((d) => d.status === 'Status Unavailable');
 
   const affectedAreasData = useMemo(
     () => buildAffectedAreasData(periodSightings.filter(ev => ev.trigger_source === 'PIR'), cloudState.hasLoadedOnce),
@@ -1724,7 +1722,7 @@ export default function ShopkeeperPortal() {
           <div className="card-header">
             <div>
               <div className="card-title">
-                Equipment Status ({workingDevicesCount} of {currentShop.devices.length} devices working)
+                Equipment Status ({currentShop.devices.length} devices registered)
               </div>
               <div className="card-desc">
                 If any store unit stops working properly, our technician is automatically emailed to fix it. You can also request help manually.
@@ -1804,7 +1802,7 @@ export default function ShopkeeperPortal() {
                         borderColor: badgeStyle.border,
                       }}
                     >
-                      {dev.status}
+                      {dev.status === 'Status Unavailable' ? 'Awaiting Status Update' : dev.status}
                     </span>
                   </div>
                   <div style={{ fontSize: '15.5px', fontWeight: 800, color: 'var(--text-primary)', marginTop: '4px' }}>
@@ -1812,7 +1810,7 @@ export default function ShopkeeperPortal() {
                   </div>
                   <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{dev.area}</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 'auto' }}>
-                    Last active: {dev.lastCheck}
+                    Last activity: {dev.lastCheck === 'Unavailable' ? 'Not reported yet' : dev.lastCheck}
                   </div>
                 </button>
               );
